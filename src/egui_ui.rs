@@ -523,22 +523,28 @@ fn draw_central_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Ev
 
 const VIRTUAL_WIDTH: f32 = 800.;
 const VIRTUAL_HEIGHT: f32 = 1000.;
+/// Width (in points) of the instrument-name column left of the beat grid.
+const LABEL_COLUMN_WIDTH: f32 = 90.;
 
 fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events>) {
     let (response, painter) = ui.allocate_painter(
         egui::Vec2::new(ui.available_width(), ui.available_height()),
         egui::Sense::hover(),
     );
+    // instrument names get their own column, left of the grid
+    let (label_rect, grid_rect) = response
+        .rect
+        .split_left_right_at_x(response.rect.left() + LABEL_COLUMN_WIDTH);
 
     let to_screen = emath::RectTransform::from_to(
         egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::Vec2::new(VIRTUAL_WIDTH, VIRTUAL_HEIGHT),
         ),
-        response.rect,
+        grid_rect,
     );
     let from_screen = emath::RectTransform::from_to(
-        response.rect,
+        grid_rect,
         egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::Vec2::new(VIRTUAL_WIDTH, VIRTUAL_HEIGHT),
@@ -570,7 +576,7 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
             } = event
             {
                 // check if click is within the beat grid's bounds
-                if !response.rect.contains(*pos) {
+                if !grid_rect.contains(*pos) {
                     continue;
                 }
 
@@ -638,7 +644,6 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     // render them
     painter.extend(shapes);
 
-    // add instrument names last, so they stay visible
     for (row, item) in visible_instruments.iter().enumerate().take(visible_rows) {
         let name = match item {
             Instrument::ClosedHihat => "Hi-hat",
@@ -652,10 +657,18 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
             Instrument::Tom3 => "Tom3 (Low)",
             Instrument::PedalHiHat => "Pedal Hi-hat",
         };
-        // TODO: align text elsewhere
-        let t_rect = rect_for_col_row(0., row, to_screen, width_scale, height_scale);
-        let label = egui::Label::new(name);
-        ui.put(t_rect, label);
+        let row_height = grid_rect.height() / visible_rows as f32;
+        let t_rect = egui::Rect::from_min_size(
+            pos2(
+                label_rect.left(),
+                label_rect.top() + row as f32 * row_height,
+            ),
+            egui::Vec2::new(label_rect.width() - 4., row_height),
+        );
+        ui.put(
+            t_rect,
+            egui::Label::new(name).wrap_mode(egui::TextWrapMode::Truncate),
+        );
     }
 }
 
