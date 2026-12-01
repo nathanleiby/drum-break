@@ -8,7 +8,11 @@ pub fn on_frame_start(egui_input: &mut egui::RawInput, equi_ctx: &egui::Context)
         Default::default(),
         screen_size_in_points,
     ));
-    egui_input.time = Some(mq::date::now());
+    // `date::now()` is wall-clock time, which can jump backwards (sleep/wake, NTP
+    // adjustments). egui panics with "Time shouldn't move backwards" if it does, so keep
+    // it monotonic. See https://github.com/nathanleiby/drum-break/issues/26
+    let prev = equi_ctx.input(|i| i.time);
+    egui_input.time = Some(mq::date::now().max(prev));
 }
 
 /// miniquad sends special keys (backspace, delete, F1, ...) as characters.
