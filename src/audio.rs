@@ -315,6 +315,11 @@ impl Audio {
     /// The clock position the player is *hearing* right now (clock minus output latency).
     /// User hits, the playhead and scoring all live in this time domain.
     pub fn heard_clock_tick(&self) -> f64 {
+        // Stopped/rewound: nothing is in flight, so show the playhead at the start rather
+        // than offset by latency (which would put it near beat 1 when latency < 0).
+        if self.is_paused() && self.current_clock_tick() == 0. {
+            return 0.;
+        }
         self.clock_tick_at(Instant::now()) - self.output_latency_ticks()
     }
 
