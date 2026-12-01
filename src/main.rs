@@ -11,10 +11,11 @@ mod midi_input_handler;
 use midi_input_handler::MidiInputHandler;
 
 mod score;
+mod sheet;
 mod time;
+mod timebase;
 #[cfg(test)]
 mod ui_snapshots;
-mod timebase;
 mod voices;
 
 use std::error::Error;
