@@ -23,7 +23,13 @@ impl AppConfig {
     pub fn new() -> Self {
         // loads or initializes
         let cfg: Self = confy::load("drum-break", "AppConfig").unwrap_or_default();
-        cfg.migrated()
+        let needs_save = cfg.audio_latency_seconds.is_some();
+        let cfg = cfg.migrated();
+        if needs_save {
+            // persist the migrated form so this only happens once
+            cfg.save();
+        }
+        cfg
     }
 
     pub fn with(output_latency_ms: f64, strictness: Strictness) -> Self {
