@@ -76,14 +76,14 @@ const MOCK_INITIAL_STATE: bool = false;
 #[macroquad::main(window_conf)]
 async fn main() -> Result<(), Box<dyn Error>> {
     #[cfg(not(target_arch = "wasm32"))]
-    simple_logger::init_with_env().unwrap();
+    init_native_logger();
     #[cfg(target_arch = "wasm32")]
     wasm_logger::init(wasm_logger::Config::default());
 
     let mut my_cvars = Cvars::new();
     let mut macroquad_console = MacroquadConsole::new();
 
-    let version = include_str!("../VERSION");
+    let version = include_str!("../VERSION").trim();
     log::info!("version: {}", version);
 
     // Setup game state
@@ -163,6 +163,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         // wait for next frame from game engine
         next_frame().await
     }
+}
+
+/// Without RUST_LOG: Info for this app, Warn for dependencies (e.g. symphonia logs every
+/// sample it probes at Debug). With RUST_LOG set, that level applies everywhere.
+#[cfg(not(target_arch = "wasm32"))]
+fn init_native_logger() {
+    use log::LevelFilter;
+    use simple_logger::SimpleLogger;
+    let logger = if std::env::var_os("RUST_LOG").is_some() {
+        SimpleLogger::new().with_level(LevelFilter::Info).env()
+    } else {
+        SimpleLogger::new()
+            .with_level(LevelFilter::Warn)
+            .with_module_level("drum_break", LevelFilter::Info)
+    };
+    logger.init().unwrap();
 }
 
 async fn read_loops() -> Result<Vec<(String, Loop)>, Box<dyn Error>> {

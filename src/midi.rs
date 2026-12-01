@@ -63,7 +63,7 @@ impl MidiInput {
     /// Open the first input port for which `prefer(port_name)` is true, or else the first
     /// port. Returns None if there are no MIDI inputs.
     pub fn new(prefer: impl Fn(&str) -> bool) -> Option<Self> {
-        log::info!("MidiInput::new()");
+        log::debug!("MidiInput::new()");
         let client_name = format!("midi_input_{}", macroquad::rand::gen_range(0, 1000000));
         let midi_input = midir::MidiInput::new(client_name.as_str());
         if midi_input.is_err() {
