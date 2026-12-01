@@ -35,13 +35,15 @@ pub const ALL_INSTRUMENTS: [Instrument; 10] = [
 #[derive(Debug)]
 pub enum TxMsg {
     AudioNew,
-    StartingLoop(i32),
+    /// All hits for loop `n` are in and it can be scored (see Audio::check_if_loop_completed).
+    LoopCompleted(i64),
 }
 
 /// MOVED FROM AUDIO
 #[derive(Debug, Clone)]
 pub struct UserHit {
     pub instrument: Instrument,
+    /// Absolute position in clock ticks, in *heard* time (corrected for output latency).
     pub clock_tick: f64,
 }
 
@@ -54,6 +56,6 @@ impl UserHit {
     }
 
     pub fn beat(&self, beats_per_loop: usize) -> f64 {
-        self.clock_tick % (beats_per_loop as f64)
+        self.clock_tick.rem_euclid(beats_per_loop as f64)
     }
 }

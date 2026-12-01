@@ -110,11 +110,11 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
     let mut ui_state = UIState::default().selector_vec(&selector_vec);
     ui_state.set_selected_idx(gs.selected_loop_idx);
     ui_state.set_current_beat(audio.current_beat());
-    ui_state.set_current_loop(audio.current_loop() as usize);
+    ui_state.set_current_loop(audio.current_loop());
     ui_state.set_is_playing(!audio.is_paused());
     ui_state.set_bpm(audio.get_bpm() as f32);
     ui_state.set_beats_per_loop(gs.beats_per_loop);
-    ui_state.set_audio_latency_s(audio.get_configured_audio_latency_seconds() as f32);
+    ui_state.set_output_latency_ms(audio.get_output_latency_ms());
     ui_state.set_user_hits(&audio.user_hits);
     ui_state.set_desired_hits(&gs.voices);
     ui_state.set_are_side_panels_visible(gs.flags.side_panels_visible);
@@ -150,21 +150,16 @@ pub fn process_system_events(
         info!("[system event] {:?}", msg);
         match msg {
             TxMsg::AudioNew => (),
-            TxMsg::StartingLoop(loop_num) => {
-                // NOTE: unlike the grid UI (egui_ui::draw_note_successes), this summary does
-                // NOT apply the configured audio latency, so Gold Mode / metrics can disagree
-                // with the colors the player sees.
-                let last_loop_hits = get_hits_from_nth_loop(
-                    &audio.user_hits,
-                    (audio.current_loop() - 1) as usize,
-                    beats_per_loop,
-                );
+            TxMsg::LoopCompleted(loop_num) => {
+                // user_hits are already in heard time, so this matches what the grid shows.
+                let last_loop_hits =
+                    get_hits_from_nth_loop(&audio.user_hits, loop_num, beats_per_loop);
                 let summary_data =
                     compute_last_loop_summary(&last_loop_hits, voices, beats_per_loop);
                 info!("last loop summary = {:?}", summary_data);
                 let totals = summary_data.combined();
 
-                if loop_num > 0 {
+                if !last_loop_hits.is_empty() {
                     // Log user metric to a file, for eventual data analysis
                     let user_metric = UserMetric {
                         system_time_ms: current_time_millis(),
@@ -254,22 +249,15 @@ pub fn process_user_events(
                 voices.toggle_beat(*ins, *beat);
             }
             Events::TrackForCalibration => {
-                let updated_val = audio.track_for_calibration();
-                audio.set_configured_audio_latency_seconds(updated_val);
-
-                let cfg = AppConfig {
-                    audio_latency_seconds: updated_val,
-                };
-                cfg.save();
+                if let Some(latency_ms) = audio.track_for_calibration() {
+                    audio.set_output_latency_ms(latency_ms);
+                    AppConfig::with_output_latency_ms(latency_ms).save();
+                }
             }
-            Events::SetAudioLatency { delta_s: delta } => {
-                let updated_val = audio.get_configured_audio_latency_seconds() + delta;
-                audio.set_configured_audio_latency_seconds(updated_val);
-
-                let cfg = AppConfig {
-                    audio_latency_seconds: updated_val,
-                };
-                cfg.save();
+            Events::SetAudioLatency { delta_ms } => {
+                let updated_val = audio.get_output_latency_ms() + delta_ms;
+                audio.set_output_latency_ms(updated_val);
+                AppConfig::with_output_latency_ms(updated_val).save();
             }
             Events::ToggleDebugMode => {
                 flags.ui_debug_mode = !flags.ui_debug_mode;

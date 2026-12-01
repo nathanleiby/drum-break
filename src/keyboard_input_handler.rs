@@ -8,6 +8,15 @@ use crate::{consts::*, events::Events};
 
 pub struct KeyboardInputHandler {}
 
+/// `[` / `]` nudge latency by 1ms; hold Shift for 10ms steps.
+fn latency_step_ms() -> f64 {
+    if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) {
+        10.
+    } else {
+        1.
+    }
+}
+
 impl KeyboardInputHandler {
     pub fn new() -> Self {
         Self {}
@@ -52,22 +61,14 @@ impl KeyboardInputHandler {
         }
 
         if is_key_pressed(KeyCode::LeftBracket) {
-            let mut multiplier = 1.;
-            if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) {
-                multiplier = 100.;
-            }
             events.push(Events::SetAudioLatency {
-                delta_s: -0.001 * multiplier,
+                delta_ms: -latency_step_ms(),
             });
         }
 
         if is_key_pressed(KeyCode::RightBracket) {
-            let mut multiplier = 1.;
-            if is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift) {
-                multiplier = 100.;
-            }
             events.push(Events::SetAudioLatency {
-                delta_s: 0.001 * multiplier,
+                delta_ms: latency_step_ms(),
             });
         }
 

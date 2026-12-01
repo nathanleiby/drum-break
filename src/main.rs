@@ -14,6 +14,7 @@ use midi_input_handler::MidiInputHandler;
 
 mod score;
 mod time;
+mod timebase;
 mod ui;
 mod voices;
 

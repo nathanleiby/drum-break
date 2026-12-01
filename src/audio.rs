@@ -17,8 +17,13 @@ use macroquad::prelude::*;
 use crate::{
     config::AppConfig,
     consts::{TxMsg, UserHit, ALL_INSTRUMENTS, DEFAULT_BEATS_PER_LOOP, TICK_SCHEDULE_AHEAD},
+    score::MISS_MARGIN,
+    timebase::{median, ms_to_ticks, offset_from_grid, ticks_to_ms, TICKS_PER_QUARTER_NOTE},
     voices::{Instrument, Voices},
 };
+
+/// How many recent calibration taps are used to estimate latency.
+const CALIBRATION_TAPS: usize = 8;
 
 /// Audio is the audio player and tracks the user's hits in relation to the audio timing.
 ///
@@ -35,27 +40,21 @@ pub struct Audio {
     sounds: HashMap<Instrument, StaticSoundData>,
     metronome_sound: Option<StaticSoundData>,
 
+    /// Hits in *heard* time, i.e. already corrected for `output_latency_ms`.
     pub user_hits: Vec<UserHit>,
+    /// Recent calibration tap offsets, in ms (raw, uncorrected).
     calibration_input: VecDeque<f64>,
-    configured_audio_latency_seconds: f64,
+    output_latency_ms: f64,
 
     tx: Sender<TxMsg>,
 
-    // debug only
-    last_beat: i32,
+    /// Highest loop index for which `TxMsg::LoopCompleted` has been sent.
+    last_completed_loop: i64,
 }
 
 const DEFAULT_BPM: f64 = 60.;
 const MIN_BPM: f64 = 40.;
 const MAX_BPM: f64 = 240.;
-
-/// The Kira clock ticks twice per quarter note, i.e. **one tick == one 8th note**.
-///
-/// Every "beat" value in the app (loop JSON, `Voices`, `UserHit::beat`, the grid columns,
-/// `CORRECT_MARGIN`/`MISS_MARGIN`) is measured in these ticks, so a 16-"beat" loop is
-/// two bars of 4/4. See GitHub issue #19 ("Fix BPM (off by 2x)") for the plan to
-/// re-base everything on quarter notes.
-pub const TICKS_PER_QUARTER_NOTE: f64 = 2.;
 
 impl Audio {
     pub fn new(conf: &AppConfig, tx: Sender<TxMsg>) -> Self {
@@ -82,8 +81,8 @@ impl Audio {
 
             user_hits: vec![],
             calibration_input: VecDeque::new(),
-            configured_audio_latency_seconds: conf.audio_latency_seconds,
-            last_beat: -1,
+            output_latency_ms: conf.output_latency_ms,
+            last_completed_loop: -1,
 
             tx,
         }
@@ -117,12 +116,16 @@ impl Audio {
     }
 
     // audio latency
-    pub fn get_configured_audio_latency_seconds(&self) -> f64 {
-        self.configured_audio_latency_seconds
+    pub fn get_output_latency_ms(&self) -> f64 {
+        self.output_latency_ms
     }
 
-    pub fn set_configured_audio_latency_seconds(&mut self, latency: f64) {
-        self.configured_audio_latency_seconds = latency;
+    pub fn set_output_latency_ms(&mut self, latency_ms: f64) {
+        self.output_latency_ms = latency_ms;
+    }
+
+    fn output_latency_ticks(&self) -> f64 {
+        ms_to_ticks(self.output_latency_ms, self.bpm)
     }
 
     // beats per loop
@@ -130,26 +133,26 @@ impl Audio {
         self.beats_per_loop = val;
     }
 
-    // TODO: Move this outside and then use it to summary loop accuracy
-    fn check_if_new_beat_or_new_loop(&mut self) {
-        // For debugging, print when we pass an integer beat
-        let current_beat = self.current_beat() as i32;
-        if current_beat != self.last_beat {
-            // log::debug!("Beat: {}", current_beat as i32);
-            self.last_beat = current_beat;
-            // if new loop, print that too
-            if current_beat == 0 {
-                self.tx
-                    .send(TxMsg::StartingLoop(self.current_loop()))
-                    .unwrap();
-                // log::debug!("Starting loop num #{:?}", self.current_loop());
-            }
+    /// Sends `TxMsg::LoopCompleted(n)` once every hit that could belong to loop `n` is in.
+    ///
+    /// Hits are assigned to loops by `score::loop_index_for_tick` (a hit up to the miss
+    /// window *before* a loop's downbeat belongs to that loop), and they are in heard time,
+    /// so loop `n` is complete once the heard position reaches `(n+1)·L − MISS_MARGIN`.
+    fn check_if_loop_completed(&mut self) {
+        let len = self.beats_per_loop as f64;
+        let completed = ((self.heard_clock_tick() + MISS_MARGIN) / len).floor() as i64 - 1;
+        if completed > self.last_completed_loop {
+            self.last_completed_loop = completed;
+            self.tx.send(TxMsg::LoopCompleted(completed)).unwrap();
+        } else if completed < self.last_completed_loop {
+            // loop length grew (e.g. switched loops); don't re-report old loops
+            self.last_completed_loop = completed;
         }
     }
 
     /// schedule should be run within each game tick to schedule the audio
     pub async fn schedule(&mut self, voices: &Voices) -> Result<(), Box<dyn Error>> {
-        self.check_if_new_beat_or_new_loop();
+        self.check_if_loop_completed();
 
         let current = self.current_clock_tick();
         if current <= self.last_scheduled_tick {
@@ -213,12 +216,21 @@ impl Audio {
         self.clock.time().ticks as f64 + self.clock.time().fraction
     }
 
-    pub fn current_beat(&self) -> f64 {
-        self.current_clock_tick() % self.beats_per_loop as f64
+    /// The clock position the player is *hearing* right now (clock minus output latency).
+    /// User hits, the playhead and scoring all live in this time domain.
+    pub fn heard_clock_tick(&self) -> f64 {
+        self.current_clock_tick() - self.output_latency_ticks()
     }
 
-    pub fn current_loop(&self) -> i32 {
-        (self.current_clock_tick() / self.beats_per_loop as f64) as i32
+    /// Position within the loop (in heard time), in `[0, beats_per_loop)`.
+    pub fn current_beat(&self) -> f64 {
+        self.heard_clock_tick()
+            .rem_euclid(self.beats_per_loop as f64)
+    }
+
+    /// Index of the loop being heard. Negative just after start if latency > 0.
+    pub fn current_loop(&self) -> i64 {
+        (self.heard_clock_tick() / self.beats_per_loop as f64).floor() as i64
     }
 
     fn get_seconds_per_tick(&self) -> f64 {
@@ -269,7 +281,7 @@ impl Audio {
 
         self.user_hits.push(UserHit::new(
             instrument,
-            self.current_clock_tick() - processing_delay_ticks,
+            self.heard_clock_tick() - processing_delay_ticks,
         ));
 
         log::debug!(
@@ -279,33 +291,30 @@ impl Audio {
         );
     }
 
-    /// allows for hitting a single key repeatedly on the heard beat to calibrate the audio latency
+    /// Calibration tap: the player hits along with the metronome clicks they *hear*.
     ///
-    /// KNOWN ISSUE: the returned value is an average distance in *ticks*, but the caller
-    /// stores it as `audio_latency_seconds`. The sign convention also differs from how the
-    /// UI applies the offset (it is *added* to hit times). See docs/ARCHITECTURE.md
-    /// ("Time domains & latency") and docs/pitches/01-trustworthy-timing.md.
-    pub fn track_for_calibration(&mut self) -> f64 {
-        self.calibration_input.push_back(self.current_beat());
-
-        log::debug!(
-            "Capture + calibrate at beat = {}, clock = {}",
-            self.current_beat(),
-            self.current_clock_tick()
-        );
-        // compute average distance from integer beats
-        let dists = self.calibration_input.iter().map(|x| x - x.round());
-        let sum = dists.clone().sum::<f64>();
-        let avg_dist = sum / dists.len() as f64;
-        if self.calibration_input.len() > 5 {
+    /// Each tap's raw (uncorrected) offset to the nearest quarter note is recorded in ms,
+    /// and the latency estimate is the median of the last `CALIBRATION_TAPS` taps. Using
+    /// quarter notes (where the metronome clicks) means latency up to half a quarter note
+    /// is measured unambiguously. Returns the new `output_latency_ms`, or None until
+    /// enough taps have been collected.
+    pub fn track_for_calibration(&mut self) -> Option<f64> {
+        let offset_ticks = offset_from_grid(self.current_clock_tick(), TICKS_PER_QUARTER_NOTE);
+        let offset_ms = ticks_to_ms(offset_ticks, self.bpm);
+        self.calibration_input.push_back(offset_ms);
+        if self.calibration_input.len() > CALIBRATION_TAPS {
             self.calibration_input.pop_front();
         }
-        log::debug!(
-            "Average distance from integer beats: {} beats ({} seconds)",
-            avg_dist,
-            avg_dist / self.bpm * 60.
+        log::info!(
+            "calibration tap: {:.1}ms ({} taps)",
+            offset_ms,
+            self.calibration_input.len()
         );
-        avg_dist
+        if self.calibration_input.len() < 4 {
+            return None;
+        }
+        let taps: Vec<f64> = self.calibration_input.iter().copied().collect();
+        median(&taps)
     }
 }
 

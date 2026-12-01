@@ -258,19 +258,20 @@ pub fn compute_last_loop_summary(
     out
 }
 
+/// Which loop a hit at `clock_tick` belongs to. Hits up to MISS_MARGIN before a loop's
+/// downbeat belong to that loop, since they could be early or on-time hits for beat 0.
+pub fn loop_index_for_tick(clock_tick: f64, beats_per_loop: usize) -> i64 {
+    ((clock_tick + MISS_MARGIN) / beats_per_loop as f64).floor() as i64
+}
+
 pub fn get_hits_from_nth_loop(
     user_hits: &[UserHit],
-    desired_loop_idx: usize,
+    desired_loop_idx: i64,
     beats_per_loop: usize,
 ) -> Vec<UserHit> {
     let last_loop_hits: Vec<UserHit> = user_hits
         .iter()
-        .filter(|hit| {
-            // include hits from just before start of loop (back to 0 - MISS), since those could be early or on-time hits
-            let loop_num_for_hit =
-                ((hit.clock_tick + MISS_MARGIN) / beats_per_loop as f64) as usize;
-            loop_num_for_hit == desired_loop_idx
-        })
+        .filter(|hit| loop_index_for_tick(hit.clock_tick, beats_per_loop) == desired_loop_idx)
         .cloned()
         .collect::<Vec<UserHit>>();
     last_loop_hits

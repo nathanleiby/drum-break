@@ -34,11 +34,11 @@ pub struct UIState {
     volume_target_notes: f32,
 
     // audio
-    current_loop: usize, // nth loop
+    current_loop: i64, // nth loop (in heard time)
     current_beat: f32,
     beats_per_loop: usize,
 
-    latency_offset_s: f32,
+    output_latency_ms: f64,
 
     user_hits: Vec<UserHit>,
     desired_hits: Voices,
@@ -80,7 +80,7 @@ impl Default for UIState {
             volume_metronome: 0.75,
             volume_target_notes: 0.75,
 
-            latency_offset_s: 0.,
+            output_latency_ms: 0.,
 
             user_hits: vec![],
             desired_hits: Voices::new(),
@@ -120,7 +120,7 @@ impl UIState {
         self.current_beat = beat as f32;
     }
 
-    pub fn set_current_loop(&mut self, val: usize) {
+    pub fn set_current_loop(&mut self, val: i64) {
         self.current_loop = val;
     }
 
@@ -132,8 +132,8 @@ impl UIState {
         self.beats_per_loop = value;
     }
 
-    pub fn set_audio_latency_s(&mut self, offset: f32) {
-        self.latency_offset_s = offset;
+    pub fn set_output_latency_ms(&mut self, val: f64) {
+        self.output_latency_ms = val;
     }
 
     pub fn set_user_hits(&mut self, hits: &[UserHit]) {
@@ -146,15 +146,6 @@ impl UIState {
 
     pub fn set_metronome_enabled(&mut self, enabled: bool) {
         self.is_metronome_enabled = enabled;
-    }
-
-    /// KNOWN ISSUE: this converts seconds -> *quarter notes*, but the grid is in ticks
-    /// (8th notes, see `audio::TICKS_PER_QUARTER_NOTE`), so the visual offset is half of
-    /// what it should be. Left as-is because users' saved latency values were tuned
-    /// against this behavior; fix together with calibration (docs/pitches/01-trustworthy-timing.md).
-    pub fn get_audio_latency_in_beats(&self) -> f32 {
-        let beats_per_second = self.bpm / 60.;
-        self.latency_offset_s * beats_per_second
     }
 
     pub fn set_is_help_visible(&mut self, val: bool) {
@@ -375,14 +366,23 @@ fn draw_right_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Ev
             });
 
             ui.group(|ui| {
-                ui.add(egui::Label::new("Latency Offset"));
-                ui.label(format!("{:?}", ui_state.latency_offset_s));
-                if ui.button("-").clicked() {
-                    events.push(Events::SetAudioLatency { delta_s: -0.1 });
-                }
-                if ui.button("+").clicked() {
-                    events.push(Events::SetAudioLatency { delta_s: 0.1 });
-                }
+                ui.add(egui::Label::new("Latency"))
+                    .on_hover_text("Tap '=' along with the metronome to calibrate. '[' / ']' nudge by 1ms (Shift: 10ms).");
+                ui.label(format!("{:.0} ms", ui_state.output_latency_ms));
+                ui.horizontal(|ui| {
+                    if ui.button("-10").clicked() {
+                        events.push(Events::SetAudioLatency { delta_ms: -10. });
+                    }
+                    if ui.button("-1").clicked() {
+                        events.push(Events::SetAudioLatency { delta_ms: -1. });
+                    }
+                    if ui.button("+1").clicked() {
+                        events.push(Events::SetAudioLatency { delta_ms: 1. });
+                    }
+                    if ui.button("+10").clicked() {
+                        events.push(Events::SetAudioLatency { delta_ms: 10. });
+                    }
+                });
             });
 
             ui.separator();
@@ -525,7 +525,6 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     draw_note_successes(
         &current_loop_hits,
         &ui_state.desired_hits,
-        ui_state.get_audio_latency_in_beats() as f64,
         loop_last_completed_beat as f64,
         to_screen,
         &mut shapes,
@@ -545,7 +544,7 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     );
 
     draw_current_beat(
-        ui_state.current_beat + ui_state.get_audio_latency_in_beats(),
+        ui_state.current_beat,
         to_screen,
         ui,
         &mut shapes,
@@ -716,7 +715,6 @@ fn draw_user_hits(
             draw_user_hit(
                 *note,
                 instrument_idx,
-                ui_state.get_audio_latency_in_beats() as f64,
                 desired_notes,
                 to_screen,
                 shapes,
@@ -731,19 +729,18 @@ fn draw_user_hits(
 fn draw_user_hit(
     user_beat: f64,
     row: usize,
-    audio_latency_beats: f64,
     desired_hits: &[f64],
     to_screen: RectTransform,
     shapes: &mut Vec<Shape>,
     height_scale: f32,
     beats_per_loop: usize,
 ) {
-    let user_beat_with_latency = user_beat + audio_latency_beats;
+    // user hits are already in heard time (latency-corrected when recorded)
+    let user_beat_with_latency = user_beat;
 
     let (acc, is_next_loop) =
         compute_accuracy_of_single_hit(user_beat_with_latency, desired_hits, beats_per_loop);
 
-    // with audio latency and is_next_loop
     // TODO(bug): hit a note on every beat of 16. Then toggle on and off a note on only beat 1 for that instrument. it causes buggy display of hit timings where the 2nd half (beats 9-16) aren't shown .. bercause it's closer to beat 1 than any other beat, I guess?.
     // TODO(ui): can't see "before" hits because there's no space to left anymore
     let beats_per_loop = beats_per_loop as f32;
@@ -781,7 +778,6 @@ fn draw_user_hit(
 fn draw_note_successes(
     user_hits: &[UserHit],
     desired_hits: &Voices,
-    audio_latency: f64,
     loop_current_beat: f64,
     to_screen: RectTransform,
     shapes: &mut Vec<Shape>,
@@ -792,16 +788,11 @@ fn draw_note_successes(
 ) {
     for (instrument_idx, instrument) in visible_instruments.iter().enumerate() {
         let actual = get_user_hit_timings_by_instrument(user_hits, **instrument, beats_per_loop);
-        // add audio_latency to each note
-        let actual_w_latency = actual
-            .iter()
-            .map(|note| note + audio_latency)
-            .collect::<Vec<f64>>();
 
         let desired = desired_hits.get_instrument_beats(instrument);
 
         let loop_perf = compute_loop_performance_for_voice(
-            &actual_w_latency,
+            &actual,
             desired,
             loop_current_beat,
             beats_per_loop,
@@ -856,7 +847,7 @@ fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
     for i in 1..=5 {
         let nth_loop_hits = get_hits_from_nth_loop(
             &ui_state.user_hits,
-            (ui_state.current_loop as i32 - i) as usize, // TODO: check for overflow
+            ui_state.current_loop - i,
             ui_state.beats_per_loop,
         );
         let summary_data = compute_last_loop_summary(

@@ -19,8 +19,9 @@ pub enum Events {
         beat: f64,
     },
     TrackForCalibration,
+    /// Adjust `output_latency_ms` by this many milliseconds.
     SetAudioLatency {
-        delta_s: f64,
+        delta_ms: f64,
     },
     ToggleMetronome,
     ChangeLoop(usize), // loop idx
