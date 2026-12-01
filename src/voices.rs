@@ -132,17 +132,17 @@ impl Voices {
     pub fn get_audio_file_for_instrument(ins: &Instrument) -> &str {
         // TODO: verify required sound files exist on startup- right now it fails during runtime
         match ins {
-            Instrument::ClosedHihat => "assets/sounds/closed-hihat.wav",
-            Instrument::Snare => "assets/sounds/snare.wav",
-            Instrument::Kick => "assets/sounds/kick.wav",
-            Instrument::OpenHihat => "assets/sounds/open-hihat.wav",
-            Instrument::Ride => "assets/sounds/ride.wav",
-            Instrument::Crash => "assets/sounds/crash.wav",
-            Instrument::Tom1 => "assets/sounds/tom-hi.wav",
-            Instrument::Tom2 => "assets/sounds/tom-med.wav",
-            Instrument::Tom3 => "assets/sounds/tom-low.wav",
-            Instrument::PedalHiHat => "assets/sounds/pedal-hihat.wav",
-            // Instrument::Metronome => "assets/sounds/click.wav",
+            Instrument::ClosedHihat => "closed-hihat.wav",
+            Instrument::Snare => "snare.wav",
+            Instrument::Kick => "kick.wav",
+            Instrument::OpenHihat => "open-hihat.wav",
+            Instrument::Ride => "ride.wav",
+            Instrument::Crash => "crash.wav",
+            Instrument::Tom1 => "tom-hi.wav",
+            Instrument::Tom2 => "tom-med.wav",
+            Instrument::Tom3 => "tom-low.wav",
+            Instrument::PedalHiHat => "pedal-hihat.wav",
+            // Instrument::Metronome => "click.wav",
         }
     }
 }

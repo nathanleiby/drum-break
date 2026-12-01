@@ -1,7 +1,7 @@
 /*
  Helper functions for time.
 
- Notably, we have several kinds of time: Audio manager, Macroquad, and Rust time.
+ Notably, we have several kinds of time: the audio clock, egui frame time, and wall time.
 */
 
 use web_time::SystemTime;

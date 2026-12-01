@@ -11,7 +11,7 @@ use kira::{
     tween::Tween,
 };
 
-use macroquad::prelude::*;
+use include_dir::{include_dir, Dir};
 use web_time::Instant;
 
 use crate::{
@@ -72,6 +72,15 @@ pub struct Audio {
     origin: Instant,
 }
 
+const SOUNDS_DIR: Dir = include_dir!("./assets/sounds");
+
+fn load_sound(file_name: &str) -> Result<StaticSoundData, Box<dyn Error>> {
+    let f = SOUNDS_DIR
+        .get_file(file_name)
+        .ok_or_else(|| format!("missing sound: {}", file_name))?;
+    Ok(StaticSoundData::from_cursor(Cursor::new(f.contents()))?)
+}
+
 const DEFAULT_BPM: f64 = 60.;
 const MIN_BPM: f64 = 40.;
 const MAX_BPM: f64 = 240.;
@@ -119,20 +128,13 @@ impl Audio {
         audio
     }
 
-    // initialize() loads required resources, like audio data
-    // I've separated this from new() because it's async and it may error.
-    pub async fn initialize(&mut self) -> Result<(), Box<dyn Error>> {
+    /// Decodes the samples, which are compiled into the binary (see `SOUNDS_DIR`).
+    pub fn initialize(&mut self) -> Result<(), Box<dyn Error>> {
         for ins in ALL_INSTRUMENTS {
-            let sound_path = Voices::get_audio_file_for_instrument(&ins);
-            let f = load_file(sound_path).await?;
-            let sound = StaticSoundData::from_cursor(Cursor::new(f))?;
+            let sound = load_sound(Voices::get_audio_file_for_instrument(&ins))?;
             self.sounds.insert(ins, sound);
         }
-
-        let sound_path = "assets/sounds/click.wav";
-        let f = load_file(sound_path).await?;
-        let sound = StaticSoundData::from_cursor(Cursor::new(f))?;
-        self.metronome_sound = Some(sound);
+        self.metronome_sound = Some(load_sound("click.wav")?);
 
         Ok(())
     }
@@ -159,7 +161,7 @@ impl Audio {
     ///
     /// Schedules everything up to `TICK_SCHEDULE_AHEAD` ticks past the clock. This also
     /// runs while paused, so the first notes are ready the moment playback starts.
-    pub async fn schedule(&mut self, voices: &Voices) -> Result<(), Box<dyn Error>> {
+    pub fn schedule(&mut self, voices: &Voices) -> Result<(), Box<dyn Error>> {
         let current = self.current_clock_tick();
         let tick_to_schedule = current + TICK_SCHEDULE_AHEAD;
         if tick_to_schedule <= self.last_scheduled_tick {
@@ -332,7 +334,7 @@ impl Audio {
     }
 
     pub fn set_bpm(&mut self, bpm: f64) {
-        self.bpm = clamp(bpm, MIN_BPM, MAX_BPM);
+        self.bpm = bpm.clamp(MIN_BPM, MAX_BPM);
         // Use the *clamped* value so the audio clock and `self.bpm` never disagree.
         // (`* 2.` because one clock tick is an 8th note; see TICKS_PER_QUARTER_NOTE.)
         self.clock.set_speed(

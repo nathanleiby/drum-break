@@ -1,19 +1,19 @@
 # Architecture
 
-_Last updated: 2026-11-30, after the Pitch 01 (Trustworthy Timing) changes. This replaces
+_Last updated: 2026-12-01, after Pitch 05 phase 1 (macroquad → eframe). This replaces
 the outdated "System Design" section that used to be in DEVELOPMENT.md._
 
 ## Stack
 
 | Concern | Choice | Notes |
 |---|---|---|
-| Game loop / window / input | [macroquad 0.4](https://github.com/not-fl3/macroquad) | Single-threaded, `async fn main`, `next_frame().await` |
-| UI | egui 0.28 + `egui_plot` | Rendered via **vendored** `egui_macroquad` / `egui_miniquad` (pinned `miniquad =0.4.5`) |
+| App shell / window / input | [eframe 0.38](https://github.com/emilk/egui/tree/main/crates/eframe) (glow) | Single-threaded. `DrumBreak::ui` runs once per frame and calls `request_repaint()` |
+| UI | egui 0.38 + `egui_plot` | Via `eframe::egui` |
 | Audio + master clock | [kira 0.9](https://tesselode.github.io/kira/) | Samples are scheduled on a Kira `Clock`; the clock is the app's source of truth for time |
-| MIDI in | [midir 0.9](https://github.com/Boddlnagg/midir) | Callback thread writes into `Arc<Mutex<HashMap>>` |
+| MIDI in | [midir 0.11](https://github.com/Boddlnagg/midir) | Callback thread writes into `Arc<Mutex<HashMap>>` |
 | Config | `confy` | Persists `output_latency_ms` and `strictness` |
-| Content | `include_dir!` of `assets/loops/*.json` | Loops are compiled into the binary |
-| Web | `wasm-bindgen` plus a sed-patched JS shim (`wasm-bindgen-macroquad.sh`) | Output committed to `github_pages/` |
+| Content | `include_dir!` of `assets/loops/*.json` and `assets/sounds/*.wav` | Loops and samples are compiled into the binary |
+| Web | `wasm-bindgen --target web` + `web/index.html` (`build-wasm.sh`) | eframe `WebRunner`, started from a click so audio may play. Output committed to `github_pages/` |
 
 About 3k lines of app code in `src/`. Tests cover `score.rs`, `timebase.rs`, `voices.rs`,
 `config.rs`, `midi.rs` and `midi_input_handler.rs`.
@@ -22,13 +22,12 @@ About 3k lines of app code in `src/`. Tests cover `score.rs`, `timebase.rs`, `vo
 
 ```mermaid
 graph TD
-  main["main.rs<br/>frame loop, loop loading"]
+  main["main.rs<br/>eframe App (DrumBreak), frame loop, loop loading"]
   game["game.rs<br/>GameState, event processing,<br/>loop completion, Gold Mode, metrics"]
   events["events.rs<br/>Events enum"]
   kb["keyboard_input_handler.rs"]
   midiH["midi_input_handler.rs<br/>DeviceMapping → instrument"]
   midi["midi.rs<br/>midir connection (own thread),<br/>arrival-timestamped note-ons"]
-  ui["ui.rs<br/>event buffer wrapper"]
   egui["egui_ui.rs<br/>UIState, panels, beat grid"]
   audio["audio.rs<br/>Kira clock, scheduling,<br/>user_hits (heard time), calibration"]
   timebase["timebase.rs<br/>ms⇄ticks, ClockEstimator"]
@@ -36,12 +35,11 @@ graph TD
   voices["voices.rs<br/>Instrument, Voices, Loop (JSON)"]
   config["config.rs<br/>confy AppConfig"]
 
-  main --> game & audio & ui & kb & midiH
+  main --> game & audio & egui & kb & midiH
   kb -->|Events| main
   midiH -->|Events| main
   midi --> midiH
-  ui -->|Events| main
-  ui --> egui
+  egui -->|Events| main
   game --> audio & score & config
   egui --> score
   audio --> timebase
@@ -56,14 +54,14 @@ mutates state in response to them.
 
 ```mermaid
 sequenceDiagram
-  participant MQ as macroquad frame
+  participant MQ as eframe frame (DrumBreak::ui)
   participant A as Audio (Kira clock)
   participant In as Keyboard / MIDI / UI buffer
   participant G as game.rs
   participant U as egui_ui
 
   MQ->>A: update_clock_estimate()
-  MQ->>In: process() / flush_events()
+  MQ->>In: keyboard.process(input) / midi.process() / last frame's UI events
   In-->>MQ: Vec<Events> (UserHit carries an Instant)
   MQ->>G: update_windows (Strictness ms → ticks @ BPM)
   MQ->>G: process_loop_completion
@@ -72,9 +70,9 @@ sequenceDiagram
   G->>A: track_user_hit(ins, at) / set_bpm / ...
   MQ->>A: schedule(voices)
   Note over A: schedule samples for (last_scheduled, now+2 ticks]
-  MQ->>U: render(compute_ui_state(...))
+  MQ->>U: layout_ui(compute_ui_state(...)) → UI events for next frame
   Note over U: gets only the last ~6 loops of hits,<br/>judges current loop + recent history
-  MQ->>MQ: next_frame().await
+  MQ->>MQ: ctx.request_repaint()
 ```
 
 ### Threads
@@ -82,7 +80,7 @@ sequenceDiagram
 ```mermaid
 graph LR
   subgraph main thread
-    loop[macroquad loop]
+    loop[eframe frame loop]
   end
   subgraph kira audio thread
     clock[Clock + mixer]
@@ -211,6 +209,6 @@ handles wrap-around at the loop boundary. Consequences:
 ```mermaid
 flowchart LR
   src[src + assets] -->|cargo build --release x86/arm| rel[release.sh → zip → gh release]
-  src -->|wasm32 + wasm-bindgen + gsed patch| dist[dist/] -->|release-wasm.sh| gp[github_pages/ committed] -->|push to main| pages[GitHub Pages]
+  src -->|build-wasm.sh: wasm32 + wasm-bindgen| dist[dist/] -->|release-wasm.sh| gp[github_pages/ committed] -->|push to main| pages[GitHub Pages]
   src -->|clippy, build, test| ci[GitHub Actions]
 ```

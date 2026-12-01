@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Drum Break</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: #1b1b1b;
+        color: #ddd;
+        font-family: system-ui, sans-serif;
+      }
+      #drum_break_canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      #start {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #start button {
+        font-size: 1.5rem;
+        padding: 0.75rem 2rem;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="drum_break_canvas"></canvas>
+    <!-- Browsers only start audio after a user gesture. -->
+    <div id="start"><button>Start Drum Break</button></div>
+    <script type="module">
+      import init, { start } from "./drum-break.js";
+      const wasm = init();
+      document.querySelector("#start button").addEventListener("click", async () => {
+        await wasm;
+        document.getElementById("start").remove();
+        start();
+      });
+    </script>
+  </body>
+</html>

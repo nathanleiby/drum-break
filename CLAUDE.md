@@ -27,7 +27,7 @@ just build         # cargo build
 just pre_commit    # lint + test + build (alias: just pc)
 cargo run          # run natively (needs a MIDI device for drums; keyboard 1-0 also works)
 ./dev.sh           # cargo run on every file change (needs `entr`)
-./dev-wasm.sh      # WASM build served on :4001 (needs wasm-bindgen-cli, gsed, basic-http-server)
+./dev-wasm.sh      # WASM build served on :4001 (needs wasm-bindgen-cli matching Cargo.lock, basic-http-server)
 ./release.sh       # macOS x86+arm release zip -> GitHub prerelease (reads VERSION)
                    # (CI does the same when VERSION changes on main: .github/workflows/release.yml)
 ./release-wasm.sh  # rebuilds github_pages/ (commit it; Pages deploys on push)
@@ -38,20 +38,20 @@ Ubuntu (with `libasound2-dev`). Keep `just lint` clean.
 
 ## Architecture in 30 seconds
 
-Single-threaded macroquad game loop (`src/main.rs`). Each frame does the following:
+Single-threaded eframe app (`src/main.rs`, `DrumBreak::ui`, repainting continuously). Each frame does the following:
 
 1. **`audio.update_clock_estimate()`.** Feeds the raw Kira clock to `timebase::ClockEstimator`,
    which smooths the buffer-stepped clock so any `Instant` can be mapped to a tick.
 2. **Collect input as `Events`.** Sources are `KeyboardInputHandler`, `MidiInputHandler`
    (midir's thread pushes timestamped note-ons into an `Arc<Mutex<Vec>>`), and UI clicks
-   buffered by `ui::UI`. `Events::UserHit` carries the `Instant` the hit happened.
+   emitted during the previous frame's render. `Events::UserHit` carries the `Instant` the hit happened.
 3. **`game::update_windows` + `game::process_loop_completion`.** Derives tick windows
    from the `Strictness` (ms) at the current BPM. Once all hits for a loop are in, it
    judges that loop, writes `log/user_metric-*.json`, and updates Gold Mode.
 4. **`game::process_user_events`.** A big `match` that mutates `GameState` and `Audio`.
 5. **`audio.schedule(&voices)`.** Schedules the next `TICK_SCHEDULE_AHEAD` ticks of
    samples on the Kira clock.
-6. **`game::compute_ui_state` → `ui.render`.** egui immediate-mode UI in `egui_ui.rs`.
+6. **`game::compute_ui_state` → `egui_ui::layout_ui`.** egui immediate-mode UI in `egui_ui.rs`.
    It judges the last few loops each frame, using only recent hits.
 
 `Audio` owns the Kira clock (the master timeline) **and** `user_hits`, so recorded
@@ -86,9 +86,9 @@ hits and playback share one time base.
 - **Loops are compiled into the binary** (`include_dir!("./assets/loops")`). Adding a loop
   means adding a JSON file and rebuilding. A malformed file is skipped with an error log.
   `SaveLoop` (key `x`) is intentionally disabled.
-- **The `egui_macroquad/` and `egui_miniquad/` workspace crates are vendored forks**,
-  pinned to `miniquad =0.4.5`, to make egui 0.28 work with macroquad 0.4. Avoid editing
-  them unless you're working on the UI integration.
+- **Window, input and rendering come from eframe** (glow backend). egui is used through
+  `eframe::egui`. Keyboard input is read from `egui::InputState` (non-repeat key presses only).
+- **Samples are compiled into the binary** (`include_dir!("./assets/sounds")` in `audio.rs`).
 - **MIDI device mapping** lives in `midi_input_handler.rs` as `DeviceMapping` consts
   (Roland TD/GM, Alesis Nitro, MPK Mini). The app prefers the first port with a known
   name, and unknown devices use the Roland/GM map.
@@ -103,7 +103,7 @@ hits and playback share one time base.
 `1`-`0` hit an instrument (Crash, Ride, OpenHH, ClosedHH, Tom1-3, Snare, Kick, PedalHH) ·
 `Space` play/pause · `s` stop (rewind + clear hits) · `↑/↓` BPM ±1 (hold `←/→` to repeat) · `m` metronome · `r` reset hits ·
 `=` calibration tap · `[` / `]` latency ∓1ms (Shift: 10ms) · `a` dev tools · `z` FPS ·
-`/` help · `q` quit. A cvars console (backtick) is wired up but only has a placeholder var.
+`/` help · `q` quit.
 
 ## Conventions
 

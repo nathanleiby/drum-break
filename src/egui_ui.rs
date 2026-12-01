@@ -1,4 +1,4 @@
-use egui::{
+use eframe::egui::{
     self,
     emath::{self, RectTransform},
     pos2, CollapsingHeader, Color32, Shape, Widget,
@@ -7,7 +7,13 @@ use egui::{
 use egui_plot::{Line, Plot};
 
 use log::info;
-use macroquad::color::{DARKBLUE, GREEN, LIGHTGRAY, ORANGE, PURPLE, RED};
+// The palette the grid has always used (originally macroquad's named colors).
+const ORANGE: Color32 = Color32::from_rgb(255, 161, 0);
+const PURPLE: Color32 = Color32::from_rgb(200, 122, 255);
+const GREEN: Color32 = Color32::from_rgb(0, 228, 48);
+const RED: Color32 = Color32::from_rgb(230, 41, 55);
+const LIGHTGRAY: Color32 = Color32::from_rgb(200, 200, 200);
+const DARKBLUE: Color32 = Color32::from_rgb(0, 82, 172);
 
 use crate::{
     audio::VolumeChannel,
@@ -199,21 +205,18 @@ impl UIState {
     }
 }
 
-pub fn layout_ui(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) {
-    // make everything bigger, so text is legible
-    ctx.set_pixels_per_point(2.0);
+pub fn layout_ui(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events>) {
+    dev_tools(ui, ui_state, events);
 
-    dev_tools(ctx, ui_state, events);
+    draw_top_panel(ui, ui_state, events);
 
-    draw_top_panel(ctx, ui_state, events);
+    draw_left_panel(ui, ui_state, events);
 
-    draw_left_panel(ctx, ui_state, events);
+    draw_right_panel(ui, ui_state, events);
 
-    draw_right_panel(ctx, ui_state, events);
+    draw_central_panel(ui, ui_state, events);
 
-    draw_central_panel(ctx, ui_state, events);
-
-    help_window(ctx, ui_state);
+    help_window(ui.ctx(), ui_state);
 }
 
 fn help_window(ctx: &egui::Context, ui_state: &UIState) {
@@ -239,7 +242,6 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
         ("[ / ]", "Latency -1ms / +1ms (Shift: 10ms)"),
         ("a", "Show dev tools"),
         ("z", "Show FPS"),
-        ("`", "Console"),
         ("/", "Show / hide this help"),
         ("q", "Quit"),
     ];
@@ -263,12 +265,12 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
     });
 }
 
-fn dev_tools(ctx: &egui::Context, ui_state: &UIState, _events: &mut Vec<Events>) {
+fn dev_tools(ui: &mut egui::Ui, ui_state: &UIState, _events: &mut Vec<Events>) {
     if !ui_state.is_dev_tools_visible {
         return;
     }
 
-    egui::TopBottomPanel::bottom("bottom_panel").show(ctx, |ui| {
+    egui::Panel::bottom("bottom_panel").show(ui, |ui| {
         ui.vertical_centered(|ui| {
             ui.heading("Dev Tools");
         });
@@ -289,9 +291,9 @@ fn dev_tools(ctx: &egui::Context, ui_state: &UIState, _events: &mut Vec<Events>)
     });
 }
 
-fn draw_top_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) {
-    egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
-        egui::menu::bar(ui, |ui| {
+fn draw_top_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events>) {
+    egui::Panel::top("top_panel").show(ui, |ui| {
+        egui::MenuBar::new().ui(ui, |ui| {
             let button_text = match ui_state.is_playing {
                 true => "Pause",
                 false => "Play",
@@ -358,16 +360,16 @@ fn draw_top_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Even
     });
 }
 
-fn draw_left_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) {
+fn draw_left_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events>) {
     if !ui_state.are_side_panels_visible {
         return;
     }
 
-    egui::SidePanel::left("left_panel")
+    egui::Panel::left("left_panel")
         .resizable(true)
-        .default_width(150.0)
-        .width_range(80.0..=240.0)
-        .show(ctx, |ui| {
+        .default_size(150.0)
+        .size_range(80.0..=240.0)
+        .show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.heading("Left Panel");
             });
@@ -415,16 +417,16 @@ fn draw_left_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Eve
         });
 }
 
-fn draw_right_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) {
+fn draw_right_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events>) {
     if !ui_state.are_side_panels_visible {
         return;
     }
 
-    egui::SidePanel::right("right_panel")
+    egui::Panel::right("right_panel")
         .resizable(true)
-        .default_width(150.0)
-        .width_range(80.0..=240.0)
-        .show(ctx, |ui| {
+        .default_size(150.0)
+        .size_range(80.0..=240.0)
+        .show(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.heading("Right Panel");
             });
@@ -454,7 +456,7 @@ fn draw_right_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Ev
             ui.group(|ui| {
                 ui.add(egui::Label::new("Timing"))
                     .on_hover_text("How close a hit must be to count as Correct. Extra hits always count against your score.");
-                egui::ComboBox::from_id_source("strictness")
+                egui::ComboBox::from_id_salt("strictness")
                     .selected_text(ui_state.strictness.label())
                     .show_ui(ui, |ui| {
                         for s in Strictness::ALL {
@@ -469,7 +471,7 @@ fn draw_right_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Ev
             });
 
             ui.separator();
-            egui::widgets::global_dark_light_mode_buttons(ui);
+            egui::widgets::global_theme_preference_buttons(ui);
 
             ui.separator();
 
@@ -506,8 +508,8 @@ fn draw_right_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Ev
         });
 }
 
-fn draw_central_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) {
-    egui::CentralPanel::default().show(ctx, |ui| {
+fn draw_central_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events>) {
+    egui::CentralPanel::default_margins().show(ui, |ui| {
         draw_beat_grid(ui_state, ui, events);
     });
 }
@@ -656,7 +658,7 @@ fn draw_background(to_screen: RectTransform, shapes: &mut Vec<Shape>) {
             min: pos2(0., 0.),
             max: pos2(VIRTUAL_WIDTH, VIRTUAL_HEIGHT),
         }),
-        egui::Rounding::default(),
+        egui::CornerRadius::default(),
         Color32::LIGHT_BLUE,
     );
     shapes.push(bg_rect);
@@ -681,7 +683,7 @@ fn draw_zebra_stripes(
             to_screen.transform_pos(base_pos + egui::Vec2::new(VIRTUAL_WIDTH, 1. * height_scale));
         let shape = egui::Shape::rect_filled(
             egui::Rect::from_two_pos(start_pt, end_pt),
-            egui::Rounding::default(),
+            egui::CornerRadius::default(),
             LIGHTER_BLUE,
         );
         shapes.push(shape);
@@ -771,7 +773,7 @@ fn draw_current_beat(
     } else {
         Color32::BLUE
     };
-    let shape = egui::Shape::rect_filled(t_rect, egui::Rounding::default(), bar_color);
+    let shape = egui::Shape::rect_filled(t_rect, egui::CornerRadius::default(), bar_color);
     shapes.push(shape);
 }
 
@@ -814,15 +816,14 @@ fn draw_user_hits(
 }
 
 /// Color for a judged note or hit.
-fn accuracy_color(acc: Accuracy, unknown: macroquad::color::Color) -> Color32 {
-    let c = match acc {
+fn accuracy_color(acc: Accuracy, unknown: Color32) -> Color32 {
+    match acc {
         Accuracy::Early => ORANGE,
         Accuracy::Late => PURPLE,
         Accuracy::Correct => GREEN,
         Accuracy::Miss => RED,
         Accuracy::Unknown => unknown,
-    };
-    Color32::from_rgb((c.r * 255.) as u8, (c.g * 255.) as u8, (c.b * 255.) as u8)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -861,7 +862,7 @@ fn draw_user_hit(
 
     shapes.push(egui::Shape::rect_filled(
         t_rect,
-        egui::Rounding::default(),
+        egui::CornerRadius::default(),
         color,
     ));
 }
@@ -903,7 +904,7 @@ fn note_success_shape(
     let rect = rect_for_col_row(beats_offset, row, to_screen, width_scale, height_scale);
 
     let color = accuracy_color(acc, DARKBLUE);
-    egui::Shape::rect_filled(rect, egui::Rounding::default().at_least(5.0), color)
+    egui::Shape::rect_filled(rect, egui::CornerRadius::default().at_least(5), color)
 }
 
 fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
@@ -935,10 +936,7 @@ fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
     ui.add(egui::Label::new(s));
 
     // PLOT
-    let line = Line::new(points)
-        .color(Color32::from_rgb(100, 200, 100))
-        // .style(self.line_style)
-        .name("gold_mode");
+    let line = Line::new("gold_mode", points).color(Color32::from_rgb(100, 200, 100));
 
     let plot = Plot::new("Gold Mode")
         // .legend(Legend::default())

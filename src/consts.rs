@@ -4,7 +4,9 @@
 
 use crate::voices::Instrument;
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub const WINDOW_WIDTH: i32 = 1280;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub const WINDOW_HEIGHT: i32 = 720;
 
 pub const DEFAULT_BEATS_PER_LOOP: usize = 16;

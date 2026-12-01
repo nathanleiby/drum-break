@@ -10,8 +10,7 @@ use crate::score::{judge_loop, Strictness, TimingWindows};
 use crate::time::current_time_millis;
 use crate::voices::{Voices, VoicesFromJSON};
 
-use log::info;
-use macroquad::prelude::*;
+use log::{info, warn};
 use serde::Serialize;
 
 use crate::{events::Events, voices::Loop};
@@ -61,6 +60,8 @@ pub struct GameState {
     /// Persisted settings. Set `config_dirty` after changing them (see `save_config_if_dirty`).
     pub config: AppConfig,
     pub config_dirty: bool,
+    /// Set by `Events::Quit`; the app closes the window at the end of the frame.
+    pub quit_requested: bool,
 }
 
 impl GameState {
@@ -80,6 +81,7 @@ impl GameState {
             last_completed_loop: -1,
             config: AppConfig::default(),
             config_dirty: false,
+            quit_requested: false,
         }
     }
 
@@ -108,6 +110,7 @@ impl GameState {
             last_completed_loop: -1,
             config: AppConfig::default(),
             config_dirty: false,
+            quit_requested: false,
         }
     }
 }
@@ -318,7 +321,8 @@ pub fn process_user_events(
             }
             Events::Quit => {
                 gs.config.save();
-                std::process::exit(0);
+                gs.config_dirty = false;
+                gs.quit_requested = true;
             }
             Events::ResetHits => {
                 audio.user_hits = vec![];

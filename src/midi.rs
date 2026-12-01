@@ -63,7 +63,8 @@ impl MidiInput {
     /// port. Returns None if there are no MIDI inputs.
     pub fn new(prefer: impl Fn(&str) -> bool) -> Option<Self> {
         log::debug!("MidiInput::new()");
-        let client_name = format!("midi_input_{}", macroquad::rand::gen_range(0, 1000000));
+        // Unique per connection attempt, so reconnecting doesn't collide with the old client.
+        let client_name = format!("midi_input_{}", crate::time::current_time_millis());
         let midi_input = midir::MidiInput::new(client_name.as_str());
         if midi_input.is_err() {
             return None;
