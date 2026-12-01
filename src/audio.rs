@@ -2,7 +2,6 @@ use std::{
     collections::{HashMap, VecDeque},
     error::Error,
     io::Cursor,
-    sync::mpsc::Sender,
 };
 
 use kira::{
@@ -16,8 +15,7 @@ use macroquad::prelude::*;
 
 use crate::{
     config::AppConfig,
-    consts::{TxMsg, UserHit, ALL_INSTRUMENTS, DEFAULT_BEATS_PER_LOOP, TICK_SCHEDULE_AHEAD},
-    score::MISS_MARGIN,
+    consts::{UserHit, ALL_INSTRUMENTS, DEFAULT_BEATS_PER_LOOP, TICK_SCHEDULE_AHEAD},
     timebase::{median, ms_to_ticks, offset_from_grid, ticks_to_ms, TICKS_PER_QUARTER_NOTE},
     voices::{Instrument, Voices},
 };
@@ -45,11 +43,6 @@ pub struct Audio {
     /// Recent calibration tap offsets, in ms (raw, uncorrected).
     calibration_input: VecDeque<f64>,
     output_latency_ms: f64,
-
-    tx: Sender<TxMsg>,
-
-    /// Highest loop index for which `TxMsg::LoopCompleted` has been sent.
-    last_completed_loop: i64,
 }
 
 const DEFAULT_BPM: f64 = 60.;
@@ -57,7 +50,7 @@ const MIN_BPM: f64 = 40.;
 const MAX_BPM: f64 = 240.;
 
 impl Audio {
-    pub fn new(conf: &AppConfig, tx: Sender<TxMsg>) -> Self {
+    pub fn new(conf: &AppConfig) -> Self {
         let mut manager =
             AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).unwrap();
         let clock = manager
@@ -65,8 +58,6 @@ impl Audio {
                 DEFAULT_BPM * TICKS_PER_QUARTER_NOTE,
             ))
             .unwrap();
-
-        tx.send(TxMsg::AudioNew).unwrap();
 
         Self {
             manager,
@@ -82,14 +73,11 @@ impl Audio {
             user_hits: vec![],
             calibration_input: VecDeque::new(),
             output_latency_ms: conf.output_latency_ms,
-            last_completed_loop: -1,
-
-            tx,
         }
     }
 
-    pub fn new_mock(conf: &AppConfig, tx: Sender<TxMsg>) -> Self {
-        let mut audio = Audio::new(conf, tx);
+    pub fn new_mock(conf: &AppConfig) -> Self {
+        let mut audio = Audio::new(conf);
         audio.user_hits = vec![UserHit {
             instrument: Instrument::ClosedHihat,
             clock_tick: 1.0,
@@ -133,27 +121,8 @@ impl Audio {
         self.beats_per_loop = val;
     }
 
-    /// Sends `TxMsg::LoopCompleted(n)` once every hit that could belong to loop `n` is in.
-    ///
-    /// Hits are assigned to loops by `score::loop_index_for_tick` (a hit up to the miss
-    /// window *before* a loop's downbeat belongs to that loop), and they are in heard time,
-    /// so loop `n` is complete once the heard position reaches `(n+1)·L − MISS_MARGIN`.
-    fn check_if_loop_completed(&mut self) {
-        let len = self.beats_per_loop as f64;
-        let completed = ((self.heard_clock_tick() + MISS_MARGIN) / len).floor() as i64 - 1;
-        if completed > self.last_completed_loop {
-            self.last_completed_loop = completed;
-            self.tx.send(TxMsg::LoopCompleted(completed)).unwrap();
-        } else if completed < self.last_completed_loop {
-            // loop length grew (e.g. switched loops); don't re-report old loops
-            self.last_completed_loop = completed;
-        }
-    }
-
     /// schedule should be run within each game tick to schedule the audio
     pub async fn schedule(&mut self, voices: &Voices) -> Result<(), Box<dyn Error>> {
-        self.check_if_loop_completed();
-
         let current = self.current_clock_tick();
         if current <= self.last_scheduled_tick {
             return Ok(());

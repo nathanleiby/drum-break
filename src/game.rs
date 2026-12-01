@@ -1,16 +1,12 @@
 use std::error::Error;
 use std::{env, fs};
 
-use std::sync::mpsc::Receiver;
-
 use crate::audio::Audio;
 use crate::config::AppConfig;
-use crate::consts::{TxMsg, DEFAULT_BEATS_PER_LOOP};
+use crate::consts::DEFAULT_BEATS_PER_LOOP;
 use crate::egui_ui::UIState;
 use crate::midi_input_handler::MidiInputHandler;
-use crate::score::{
-    compute_last_loop_summary, get_hits_from_nth_loop, CORRECT_MARGIN, MISS_MARGIN,
-};
+use crate::score::{judge_loop, TimingWindows};
 use crate::time::current_time_millis;
 use crate::voices::{Voices, VoicesFromJSON};
 
@@ -56,9 +52,10 @@ pub struct GameState {
     pub selected_loop_idx: usize,
     pub loops: Loops,
     pub flags: Flags,
-    pub correct_margin: f64,
-    pub miss_margin: f64,
+    pub windows: TimingWindows,
     pub beats_per_loop: usize,
+    /// Highest loop index that has been scored by `process_loop_completion`.
+    pub last_completed_loop: i64,
 }
 
 impl GameState {
@@ -72,9 +69,9 @@ impl GameState {
             selected_loop_idx: 0,
             loops,
             flags: Flags::new(),
-            correct_margin: CORRECT_MARGIN,
-            miss_margin: MISS_MARGIN,
+            windows: TimingWindows::default(),
             beats_per_loop: DEFAULT_BEATS_PER_LOOP,
+            last_completed_loop: -1,
         }
     }
 
@@ -97,9 +94,9 @@ impl GameState {
                 },
             )],
             flags: Flags::new(),
-            correct_margin: CORRECT_MARGIN,
-            miss_margin: MISS_MARGIN,
+            windows: TimingWindows::default(),
             beats_per_loop: DEFAULT_BEATS_PER_LOOP,
+            last_completed_loop: -1,
         }
     }
 }
@@ -121,8 +118,7 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
     ui_state.set_metronome_enabled(audio.is_metronome_enabled());
 
     ui_state.set_is_dev_tools_visible(gs.flags.dev_tools_visible);
-    ui_state.set_correct_margin(gs.correct_margin);
-    ui_state.set_miss_margin(gs.miss_margin);
+    ui_state.set_windows(gs.windows);
     ui_state.set_is_help_visible(gs.flags.help_visible);
     ui_state.set_hide_empty_tracks(gs.flags.hide_empty_tracks);
     ui_state.set_midi_device_name(midi_device_name);
@@ -131,63 +127,78 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
 
 #[derive(Debug, Serialize)]
 struct UserMetric {
-    // TODO: Add loop name / id
     system_time_ms: u128,
+    loop_name: String,
     score: f64,
+    extras: usize,
     bpm: f64,
 }
 
-pub fn process_system_events(
-    rx: &Receiver<TxMsg>,
-    audio: &mut Audio,
-    voices: &Voices,
-    gold_mode: &mut GoldMode,
-    beats_per_loop: usize,
-) {
-    // read events
+/// Scores each loop once all of its hits are in, then logs a metric and updates Gold Mode.
+///
+/// Hits up to `windows.miss` before a downbeat belong to that next loop (see
+/// `score::loop_index_for_tick`), and hits are in heard time, so loop `n` is complete
+/// once the heard position reaches `(n+1)·L − windows.miss`.
+pub fn process_loop_completion(gs: &mut GameState, audio: &mut Audio) {
+    let len = gs.beats_per_loop as f64;
+    let completed = ((audio.heard_clock_tick() + gs.windows.miss) / len).floor() as i64 - 1;
+    if completed < gs.last_completed_loop {
+        // loop length grew (e.g. switched loops); don't re-report old loops
+        gs.last_completed_loop = completed;
+        return;
+    }
+    if completed == gs.last_completed_loop {
+        return;
+    }
+    gs.last_completed_loop = completed;
 
-    while let Ok(msg) = rx.try_recv() {
-        info!("[system event] {:?}", msg);
-        match msg {
-            TxMsg::AudioNew => (),
-            TxMsg::LoopCompleted(loop_num) => {
-                // user_hits are already in heard time, so this matches what the grid shows.
-                let last_loop_hits =
-                    get_hits_from_nth_loop(&audio.user_hits, loop_num, beats_per_loop);
-                let summary_data =
-                    compute_last_loop_summary(&last_loop_hits, voices, beats_per_loop);
-                info!("last loop summary = {:?}", summary_data);
-                let totals = summary_data.combined();
+    let result = judge_loop(
+        &audio.user_hits,
+        &gs.voices,
+        completed,
+        gs.beats_per_loop,
+        &gs.windows,
+        f64::INFINITY,
+    );
+    info!(
+        "[loop {}] score={:.2} ace={} extras={}",
+        completed,
+        result.score(),
+        result.is_ace(),
+        result.extras()
+    );
 
-                if !last_loop_hits.is_empty() {
-                    // Log user metric to a file, for eventual data analysis
-                    let user_metric = UserMetric {
-                        system_time_ms: current_time_millis(),
-                        bpm: audio.get_bpm(),
-                        score: totals.score(),
-                    };
-                    let log_result = log_user_metric(&user_metric);
-                    if let Err(e) = log_result {
-                        log::error!("error logging user_metric. error was: {e}")
-                    }
-                }
-
-                gold_mode.was_gold = false;
-                if totals.score() == 1. {
-                    gold_mode.correct_takes += 1;
-                } else {
-                    gold_mode.correct_takes = 0;
-                }
-
-                if gold_mode.correct_takes == GOLD_MODE_CORRECT_TAKES {
-                    audio.set_bpm(audio.get_bpm() + GOLD_MODE_BPM_STEP);
-                    gold_mode.correct_takes = 0;
-                    gold_mode.was_gold = true;
-                    // TODO: schedule a 1-off "success!" SFX to play
-                    // TOOD: Maybe -- clear existing noise from mistaken notes
-                }
-            }
+    if !result.hits.is_empty() {
+        // Log user metric to a file, for eventual data analysis
+        let user_metric = UserMetric {
+            system_time_ms: current_time_millis(),
+            loop_name: gs
+                .loops
+                .get(gs.selected_loop_idx)
+                .map(|(name, _)| name.clone())
+                .unwrap_or_default(),
+            bpm: audio.get_bpm(),
+            score: result.score(),
+            extras: result.extras(),
+        };
+        if let Err(e) = log_user_metric(&user_metric) {
+            log::error!("error logging user_metric. error was: {e}")
         }
+    }
+
+    let gold_mode = &mut gs.gold_mode;
+    gold_mode.was_gold = false;
+    if result.is_ace() {
+        gold_mode.correct_takes += 1;
+    } else {
+        gold_mode.correct_takes = 0;
+    }
+
+    if gold_mode.correct_takes == GOLD_MODE_CORRECT_TAKES {
+        audio.set_bpm(audio.get_bpm() + GOLD_MODE_BPM_STEP);
+        gold_mode.correct_takes = 0;
+        gold_mode.was_gold = true;
+        // TODO: schedule a 1-off "success!" SFX to play
     }
 }
 
@@ -212,8 +223,7 @@ pub fn process_user_events(
     loops: &Vec<(String, Loop)>,
     selected_loop_idx: &mut usize,
     events: &Vec<Events>,
-    correct_margin: &mut f64,
-    miss_margin: &mut f64,
+    windows: &mut TimingWindows,
     midi_input: &mut MidiInputHandler,
     beats_per_loop: &mut usize,
 ) -> Result<(), Box<dyn Error>> {
@@ -279,10 +289,10 @@ pub fn process_user_events(
                 flags.dev_tools_visible = !flags.dev_tools_visible;
             }
             Events::SetCorrectMargin(val) => {
-                *correct_margin = *val;
+                windows.correct = val.clamp(0., windows.miss);
             }
             Events::SetMissMargin(val) => {
-                *miss_margin = *val;
+                windows.miss = val.max(windows.correct);
             }
             Events::ToggleHelpVisibility => {
                 flags.help_visible = !flags.help_visible;

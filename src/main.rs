@@ -19,7 +19,6 @@ mod ui;
 mod voices;
 
 use std::error::Error;
-use std::sync::mpsc::{self};
 
 use crate::config::AppConfig;
 use crate::fps::Fps;
@@ -27,7 +26,7 @@ use crate::ui::*;
 
 use audio::Audio;
 use consts::{WINDOW_HEIGHT, WINDOW_WIDTH};
-use game::{compute_ui_state, process_system_events, process_user_events, GameState, Loops};
+use game::{compute_ui_state, process_loop_completion, process_user_events, GameState, Loops};
 use keyboard_input_handler::KeyboardInputHandler;
 
 use macroquad::prelude::*;
@@ -95,17 +94,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         GameState::new(loops)
     };
 
-    // Setup audio, which runs on a separate thread and passes messages back.
-    // TODO: Get rid of the shared state here (see how we compute_ui_state()), and just use message passing to update the GameState
-    let (tx, rx) = mpsc::channel();
-    // let conf = AppConfig::new()?; // TODO: Get rid of conf lib for now to simplify? This is the only usage
+    // Setup audio. Kira mixes on its own thread; we schedule sounds on its clock and poll
+    // the clock each frame.
     let conf = AppConfig::new();
     log::debug!("App Config: {:?}", &conf);
 
     let mut audio = if MOCK_INITIAL_STATE {
-        Audio::new_mock(&conf, tx.clone())
+        Audio::new_mock(&conf)
     } else {
-        Audio::new(&conf, tx.clone())
+        Audio::new(&conf)
     };
     audio.initialize().await?;
 
@@ -124,13 +121,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         events.extend(midi_input.process());
 
         // change game state
-        process_system_events(
-            &rx,
-            &mut audio,
-            &gs.voices,
-            &mut gs.gold_mode,
-            gs.beats_per_loop,
-        );
+        process_loop_completion(&mut gs, &mut audio);
         process_user_events(
             &mut gs.voices,
             &mut audio,
@@ -138,8 +129,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             &gs.loops,
             &mut gs.selected_loop_idx,
             &events,
-            &mut gs.correct_margin,
-            &mut gs.miss_margin,
+            &mut gs.windows,
             &mut midi_input,
             &mut gs.beats_per_loop,
         )?;

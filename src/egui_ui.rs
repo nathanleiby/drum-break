@@ -12,11 +12,7 @@ use macroquad::color::{DARKBLUE, GREEN, LIGHTGRAY, ORANGE, PURPLE, RED};
 use crate::{
     consts::{UserHit, ALL_INSTRUMENTS},
     events::Events,
-    score::{
-        compute_accuracy_of_single_hit, compute_last_loop_summary,
-        compute_loop_performance_for_voice, get_hits_from_nth_loop,
-        get_user_hit_timings_by_instrument, Accuracy, MISS_MARGIN,
-    },
+    score::{judge_loop, Accuracy, LoopResult, TimingWindows},
     voices::{Instrument, Voices},
 };
 
@@ -47,8 +43,7 @@ pub struct UIState {
     are_side_panels_visible: bool,
 
     is_dev_tools_visible: bool,
-    correct_margin: f64,
-    miss_margin: f64,
+    windows: TimingWindows,
 
     hide_empty_tracks: bool,
     midi_device_name: String,
@@ -89,8 +84,7 @@ impl Default for UIState {
             are_side_panels_visible: false,
 
             is_dev_tools_visible: false,
-            correct_margin: 0.,
-            miss_margin: 0.,
+            windows: TimingWindows::default(),
 
             hide_empty_tracks: false,
 
@@ -160,12 +154,27 @@ impl UIState {
         self.are_side_panels_visible = visible;
     }
 
-    pub fn set_correct_margin(&mut self, val: f64) {
-        self.correct_margin = val;
+    pub fn set_windows(&mut self, val: TimingWindows) {
+        self.windows = val;
     }
 
-    pub fn set_miss_margin(&mut self, val: f64) {
-        self.miss_margin = val;
+    /// Judge loop `loop_idx` (relative to what has been heard so far).
+    fn judge(&self, loop_idx: i64) -> LoopResult {
+        let heard_until = if loop_idx < self.current_loop {
+            f64::INFINITY
+        } else if loop_idx == self.current_loop {
+            self.current_beat as f64
+        } else {
+            f64::NEG_INFINITY
+        };
+        judge_loop(
+            &self.user_hits,
+            &self.desired_hits,
+            loop_idx,
+            self.beats_per_loop,
+            &self.windows,
+            heard_until,
+        )
     }
 
     pub fn set_hide_empty_tracks(&mut self, val: bool) {
@@ -229,7 +238,7 @@ fn dev_tools(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) 
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Correct Margin");
-                    let mut local_correct_margin = ui_state.correct_margin;
+                    let mut local_correct_margin = ui_state.windows.correct;
                     let correct_margin_widget = egui::DragValue::new(&mut local_correct_margin);
                     let correct_margin_widget_resp = correct_margin_widget.ui(ui);
                     if correct_margin_widget_resp.changed() {
@@ -237,7 +246,7 @@ fn dev_tools(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) 
                     }
 
                     ui.label("Miss Margin");
-                    let mut local_miss_margin = ui_state.miss_margin;
+                    let mut local_miss_margin = ui_state.windows.miss;
                     let miss_margin_widget = egui::DragValue::new(&mut local_miss_margin);
                     let miss_margin_widget_resp = miss_margin_widget.ui(ui);
                     if miss_margin_widget_resp.changed() {
@@ -516,22 +525,14 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     draw_horizontal_lines(visible_rows, height_scale, to_screen, &mut shapes);
 
     // Draw Note Successes
-    let loop_last_completed_beat = ui_state.current_beat - MISS_MARGIN as f32;
-    let current_loop_hits = get_hits_from_nth_loop(
-        &ui_state.user_hits,
-        ui_state.current_loop,
-        ui_state.beats_per_loop,
-    );
+    let current = ui_state.judge(ui_state.current_loop);
     draw_note_successes(
-        &current_loop_hits,
-        &ui_state.desired_hits,
-        loop_last_completed_beat as f64,
+        &current,
         to_screen,
         &mut shapes,
         width_scale,
         height_scale,
         &visible_instruments,
-        ui_state.beats_per_loop,
     );
 
     // Draw User Hits
@@ -626,7 +627,10 @@ fn draw_vertical_lines(
 
         let shape = egui::Shape::line(
             vec![start_pt, end_pt],
-            egui::Stroke::new(if col % 4 == 0 { 2.0_f32 } else { 0.5_f32 }, Color32::DARK_GRAY),
+            egui::Stroke::new(
+                if col % 4 == 0 { 2.0_f32 } else { 0.5_f32 },
+                Color32::DARK_GRAY,
+            ),
         );
         shapes.push(shape);
     }
@@ -697,6 +701,9 @@ fn draw_current_beat(
     shapes.push(shape);
 }
 
+/// How many past loops of hits to show (older ones fade out).
+const HIT_HISTORY_LOOPS: i64 = 4;
+
 fn draw_user_hits(
     ui_state: &UIState,
     to_screen: RectTransform,
@@ -704,18 +711,22 @@ fn draw_user_hits(
     height_scale: f32,
     visible_instruments: &[&Instrument],
 ) {
-    for (instrument_idx, instrument) in visible_instruments.iter().enumerate() {
-        let user_notes = get_user_hit_timings_by_instrument(
-            &ui_state.user_hits,
-            **instrument,
-            ui_state.beats_per_loop,
-        );
-        let desired_notes = ui_state.desired_hits.get_instrument_beats(instrument);
-        for note in user_notes.iter() {
+    // Include the next loop too: early hits for its downbeat arrive during this loop.
+    for loop_idx in (ui_state.current_loop - HIT_HISTORY_LOOPS + 1)..=(ui_state.current_loop + 1) {
+        let age = (ui_state.current_loop - loop_idx).max(0);
+        let alpha = 1. - age as f32 / HIT_HISTORY_LOOPS as f32;
+        for hit in ui_state.judge(loop_idx).hits {
+            let Some(row) = visible_instruments
+                .iter()
+                .position(|i| **i == hit.instrument)
+            else {
+                continue;
+            };
             draw_user_hit(
-                *note,
-                instrument_idx,
-                desired_notes,
+                hit.beat,
+                hit.accuracy,
+                alpha,
+                row,
                 to_screen,
                 shapes,
                 height_scale,
@@ -725,31 +736,38 @@ fn draw_user_hits(
     }
 }
 
+/// Color for a judged note or hit.
+fn accuracy_color(acc: Accuracy, unknown: macroquad::color::Color) -> Color32 {
+    let c = match acc {
+        Accuracy::Early => ORANGE,
+        Accuracy::Late => PURPLE,
+        Accuracy::Correct => GREEN,
+        Accuracy::Miss => RED,
+        Accuracy::Unknown => unknown,
+    };
+    Color32::from_rgb((c.r * 255.) as u8, (c.g * 255.) as u8, (c.b * 255.) as u8)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_user_hit(
-    user_beat: f64,
+    beat: f64,
+    accuracy: Option<Accuracy>,
+    alpha: f32,
     row: usize,
-    desired_hits: &[f64],
     to_screen: RectTransform,
     shapes: &mut Vec<Shape>,
     height_scale: f32,
     beats_per_loop: usize,
 ) {
-    // user hits are already in heard time (latency-corrected when recorded)
-    let user_beat_with_latency = user_beat;
-
-    let (acc, is_next_loop) =
-        compute_accuracy_of_single_hit(user_beat_with_latency, desired_hits, beats_per_loop);
-
-    // TODO(bug): hit a note on every beat of 16. Then toggle on and off a note on only beat 1 for that instrument. it causes buggy display of hit timings where the 2nd half (beats 9-16) aren't shown .. bercause it's closer to beat 1 than any other beat, I guess?.
-    // TODO(ui): can't see "before" hits because there's no space to left anymore
-    let beats_per_loop = beats_per_loop as f32;
-    let user_beat_with_latency = user_beat_with_latency as f32;
-    let x = if is_next_loop {
-        ((user_beat_with_latency - beats_per_loop) / beats_per_loop) * VIRTUAL_WIDTH
+    // Early hits for the downbeat have a slightly negative loop-relative beat; draw them at
+    // the right edge, where they were played.
+    let beats_per_loop = beats_per_loop as f64;
+    let beat = if beat < 0. {
+        beat + beats_per_loop
     } else {
-        (user_beat_with_latency / beats_per_loop) * VIRTUAL_WIDTH
+        beat
     };
+    let x = (beat / beats_per_loop) as f32 * VIRTUAL_WIDTH;
 
     let base_pos = pos2(x, row as f32 * height_scale);
     let t_rect = to_screen.transform_rect(egui::Rect {
@@ -757,57 +775,43 @@ fn draw_user_hit(
         max: base_pos + egui::Vec2::new(2., height_scale * 0.95),
     });
 
-    let bar_color = match acc {
-        Accuracy::Early => ORANGE,
-        Accuracy::Late => PURPLE,
-        Accuracy::Correct => GREEN,
-        Accuracy::Miss => RED,
-        Accuracy::Unknown => LIGHTGRAY,
-    };
-    let bar_color_32 = Color32::from_rgb(
-        (bar_color.r * 256.) as u8,
-        (bar_color.g * 256.) as u8,
-        (bar_color.b * 256.) as u8,
-    );
+    // extra hits (matched to no note) are drawn dark gray
+    let color = match accuracy {
+        Some(acc) => accuracy_color(acc, LIGHTGRAY),
+        None => Color32::from_gray(60),
+    }
+    .gamma_multiply(alpha);
 
-    let shape = egui::Shape::rect_filled(t_rect, egui::Rounding::default(), bar_color_32);
-    shapes.push(shape);
+    shapes.push(egui::Shape::rect_filled(
+        t_rect,
+        egui::Rounding::default(),
+        color,
+    ));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_note_successes(
-    user_hits: &[UserHit],
-    desired_hits: &Voices,
-    loop_current_beat: f64,
+    result: &LoopResult,
     to_screen: RectTransform,
     shapes: &mut Vec<Shape>,
     width_scale: f32,
     height_scale: f32,
     visible_instruments: &[&Instrument],
-    beats_per_loop: usize,
 ) {
-    for (instrument_idx, instrument) in visible_instruments.iter().enumerate() {
-        let actual = get_user_hit_timings_by_instrument(user_hits, **instrument, beats_per_loop);
-
-        let desired = desired_hits.get_instrument_beats(instrument);
-
-        let loop_perf = compute_loop_performance_for_voice(
-            &actual,
-            desired,
-            loop_current_beat,
-            beats_per_loop,
-        );
-        for (note_idx, note) in desired.iter().enumerate() {
-            let shape = note_success_shape(
-                *note,
-                instrument_idx,
-                loop_perf[note_idx],
-                to_screen,
-                width_scale,
-                height_scale,
-            );
-            shapes.push(shape);
-        }
+    for note in &result.notes {
+        let Some(row) = visible_instruments
+            .iter()
+            .position(|i| **i == note.instrument)
+        else {
+            continue;
+        };
+        shapes.push(note_success_shape(
+            note.beat,
+            row,
+            note.accuracy,
+            to_screen,
+            width_scale,
+            height_scale,
+        ));
     }
 }
 
@@ -821,20 +825,8 @@ fn note_success_shape(
 ) -> Shape {
     let rect = rect_for_col_row(beats_offset, row, to_screen, width_scale, height_scale);
 
-    let bar_color = match acc {
-        Accuracy::Early => ORANGE,
-        Accuracy::Late => PURPLE,
-        Accuracy::Correct => GREEN,
-        Accuracy::Miss => RED,
-        Accuracy::Unknown => DARKBLUE,
-    };
-    let bar_color_32 = Color32::from_rgb(
-        (bar_color.r * 256.) as u8,
-        (bar_color.g * 256.) as u8,
-        (bar_color.b * 256.) as u8,
-    );
-
-    egui::Shape::rect_filled(rect, egui::Rounding::default().at_least(5.0), bar_color_32)
+    let color = accuracy_color(acc, DARKBLUE);
+    egui::Shape::rect_filled(rect, egui::Rounding::default().at_least(5.0), color)
 }
 
 fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
@@ -845,16 +837,7 @@ fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
 
     let mut points: Vec<[f64; 2]> = vec![];
     for i in 1..=5 {
-        let nth_loop_hits = get_hits_from_nth_loop(
-            &ui_state.user_hits,
-            ui_state.current_loop - i,
-            ui_state.beats_per_loop,
-        );
-        let summary_data = compute_last_loop_summary(
-            &nth_loop_hits,
-            &ui_state.desired_hits,
-            ui_state.beats_per_loop,
-        );
+        let result = ui_state.judge(ui_state.current_loop - i);
 
         // Simpler than chart.. TODO: support for colored emoji
         // 🔴
@@ -862,8 +845,8 @@ fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
         // 🟡
         // 🟢
         // ✅
-        let ratio = summary_data.combined().score();
-        s.push(if ratio == 1.0 {
+        let ratio = result.score();
+        s.push(if result.is_ace() {
             '✅'
         } else if ratio > 0.7 {
             '🟢'
