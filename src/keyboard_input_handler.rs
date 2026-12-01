@@ -4,6 +4,9 @@
 
 use macroquad::prelude::*;
 
+use std::time::Duration;
+use web_time::Instant;
+
 use crate::{consts::*, events::Events};
 
 pub struct KeyboardInputHandler {}
@@ -27,8 +30,12 @@ impl KeyboardInputHandler {
         let mut events: Vec<Events> = vec![];
 
         // Playing the drums //
-        let processing_delay = 0.; // TODO: solve this for keyboard input, too.
-                                   // Right now we don't know the delay between key press and frame start .. we could improve by guessing midway through the previous frame (1/2 frame duration) without any knowledge
+        // macroquad only reports key presses per frame, so we don't know exactly when a
+        // key went down. The expected value is the middle of the previous frame.
+        let half_frame = Duration::from_secs_f32(get_frame_time() / 2.);
+        let at = Instant::now()
+            .checked_sub(half_frame)
+            .unwrap_or_else(Instant::now);
 
         for (idx, ins) in ALL_INSTRUMENTS.iter().enumerate() {
             let key_code = match idx {
@@ -47,7 +54,7 @@ impl KeyboardInputHandler {
             if is_key_pressed(key_code) {
                 events.push(Events::UserHit {
                     instrument: *ins,
-                    processing_delay,
+                    at,
                 });
             }
         }

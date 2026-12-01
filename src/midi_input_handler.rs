@@ -7,11 +7,9 @@
 
 use std::collections::HashSet;
 
-use macroquad::prelude::*;
+use web_time::Instant;
 
-use crate::{
-    consts::*, events::Events, midi::MidiInput, time::current_time_millis, voices::Instrument,
-};
+use crate::{consts::*, events::Events, midi::MidiInput, voices::Instrument};
 
 pub struct MidiInputHandler {
     midi_input: Option<MidiInput>,
@@ -50,33 +48,18 @@ impl MidiInputHandler {
         }
     }
 
-    /// convert any user input from the last frame into Events
+    /// convert any user input since the last frame into Events
+    ///
+    /// Each hit carries the instant its MIDI message arrived, so Audio can place it on the
+    /// clock precisely instead of at frame time.
     pub fn process(&mut self) -> Vec<Events> {
-        let mut events: Vec<Events> = vec![];
-
-        // TODO(future): get the current clock time AND audio clock time at the start of a frame, and use that for all downstream calcs
-        let _now_ms = current_time_millis();
-        if let Some(midi_input) = &mut self.midi_input {
-            let hits = get_midi_as_user_hits(midi_input);
-
-            // for each hit, calculate the processing delay and correct the clock time
-            for hit in &hits {
-                // let processing_delay_ms = now_ms - hit.clock_tick as u128;
-                //// TODO: needs work
-                let processing_delay_ms = 0;
-                events.push(Events::UserHit {
-                    instrument: hit.instrument,
-                    processing_delay: processing_delay_ms as f64 / 1000.,
-                })
-            }
-
-            // let processing_delay = now - ; // is this better called "input latency"?
-            // let corrected_clock_time = current_clock_time - processing_delay;
-
-            midi_input.flush();
-        }
-
-        events
+        let Some(midi_input) = &self.midi_input else {
+            return vec![];
+        };
+        get_midi_hits(midi_input)
+            .into_iter()
+            .map(|(instrument, at)| Events::UserHit { instrument, at })
+            .collect()
     }
 }
 
@@ -110,8 +93,8 @@ impl InputConfigMidi {
     }
 }
 
-fn get_midi_as_user_hits(midi_input: &MidiInput) -> Vec<UserHit> {
-    let mut out: Vec<UserHit> = vec![];
+fn get_midi_hits(midi_input: &MidiInput) -> Vec<(Instrument, Instant)> {
+    let mut out = vec![];
 
     // midi device: "MPK Mini Mk II"
     let mpk_mini_mk_ii = InputConfigMidi {
@@ -179,15 +162,11 @@ fn get_midi_as_user_hits(midi_input: &MidiInput) -> Vec<UserHit> {
         }
     };
 
-    let pressed_midi = midi_input.get_pressed_buttons();
-
-    // for each pressed_midi, check if it's in the ic_midi and then add to out as a proper UserHit if so
-    for midi in pressed_midi {
-        log::debug!("midi: {:?}", midi); // TODO: compare timestamps
-        let timestamp = midi.timestamp as f64;
+    // map each note-on to the instrument(s) it triggers for this device
+    for midi in midi_input.drain_note_ons() {
         for ins in ALL_INSTRUMENTS.iter() {
             if ic_midi.get_note_numbers(ins).contains(&midi.note_number) {
-                out.push(UserHit::new(*ins, timestamp));
+                out.push((*ins, midi.arrived_at));
             }
         }
     }

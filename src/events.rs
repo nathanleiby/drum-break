@@ -1,10 +1,13 @@
+use web_time::Instant;
+
 use crate::voices::Instrument;
 
 #[derive(Clone, Debug)]
 pub enum Events {
     UserHit {
         instrument: Instrument,
-        processing_delay: f64,
+        /// When the hit happened (MIDI arrival time, or an estimate for keyboard input).
+        at: Instant,
     },
     Pause,
     ChangeBPM {

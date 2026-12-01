@@ -241,11 +241,8 @@ pub fn process_user_events(
     for event in events {
         info!("[user event] {:?}", event);
         match event {
-            Events::UserHit {
-                instrument,
-                processing_delay,
-            } => {
-                audio.track_user_hit(*instrument, *processing_delay);
+            Events::UserHit { instrument, at } => {
+                audio.track_user_hit(*instrument, *at);
             }
             Events::Pause => {
                 audio.toggle_pause();

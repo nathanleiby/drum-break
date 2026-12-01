@@ -5,11 +5,9 @@
 */
 
 use log::info;
-use std::collections::HashMap;
 use std::string::*;
 use std::sync::{Arc, Mutex};
-
-use crate::time::current_time_millis;
+use web_time::Instant;
 
 pub struct MidiInput {
     input_port: midir::MidiInputPort,
@@ -18,32 +16,35 @@ pub struct MidiInput {
     midi_input: Option<midir::MidiInput>,
     connection: Option<midir::MidiInputConnection<()>>,
 
-    raw_inputs: Arc<Mutex<HashMap<u8, MidiInputDataRaw>>>,
-    previous_raw_inputs: Arc<Mutex<HashMap<u8, MidiInputDataRaw>>>,
+    /// Note-ons received since the last `drain_note_ons`, in arrival order.
+    note_ons: Arc<Mutex<Vec<MidiInputDataRaw>>>,
 }
 
 #[derive(Eq, Clone, Debug, Copy, PartialEq)]
 pub struct MidiInputDataRaw {
     pub note_number: u8,
+    /// midir's backend-specific timestamp (µs). Kept for debugging only.
     pub timestamp: u64,
-    pub non_midi_timestamp_ms: u128,
+    /// When the message reached our callback (on midir's thread). This is what hits are
+    /// timed by, so they aren't quantized to the next game frame.
+    pub arrived_at: Instant,
     // https://www.logosfoundation.org/kursus/1075.html
     status: u8,
-    note_velocity: u8,
+    pub note_velocity: u8,
 }
 
 impl MidiInputDataRaw {
     /// Parse a raw MIDI message. Returns `None` for anything that isn't a 3-byte
     /// channel message (e.g. 1-byte realtime messages like Active Sensing `0xFE` or
     /// Timing Clock `0xF8`, which midir delivers because ignore flags default to `None`).
-    pub fn parse(stamp: u64, message: &[u8], non_midi_timestamp_ms: u128) -> Option<Self> {
+    pub fn parse(stamp: u64, message: &[u8], arrived_at: Instant) -> Option<Self> {
         if message.len() < 3 || message[0] < 0x80 {
             return None;
         }
         Some(Self {
             note_number: message[1],
             timestamp: stamp,
-            non_midi_timestamp_ms,
+            arrived_at,
             status: message[0],
             note_velocity: message[2],
         })
@@ -81,43 +82,22 @@ impl MidiInput {
             input_port,
             device_name,
             connection: None,
-            raw_inputs: Arc::new(Mutex::new(HashMap::with_capacity(16))),
-            previous_raw_inputs: Arc::new(Mutex::new(HashMap::with_capacity(16))),
+            note_ons: Arc::new(Mutex::new(Vec::with_capacity(16))),
         })
     }
 
-    pub fn get_pressed_buttons(&self) -> Vec<MidiInputDataRaw> {
-        let mut pressed = Vec::new();
-        let mut raw_inputs = self.raw_inputs.lock().unwrap();
-        for raw_input in raw_inputs.values_mut() {
-            if raw_input.is_note_on() {
-                pressed.push(*raw_input);
-            }
-        }
+    /// Take all note-ons received since the last call.
+    pub fn drain_note_ons(&self) -> Vec<MidiInputDataRaw> {
+        let pressed = std::mem::take(&mut *self.note_ons.lock().unwrap());
         if !pressed.is_empty() {
             log::info!("Pressed midi: {:?}", pressed);
         }
         pressed
     }
 
-    // clear all inputs, update previous values
-    pub fn flush(&mut self) {
-        let mut prev_raw_inputs = self.previous_raw_inputs.lock().unwrap();
-        let mut raw_inputs = self.raw_inputs.lock().unwrap();
-        // store latests values as previous
-        for (id, raw_input) in raw_inputs.iter_mut() {
-            if let Some(prev_raw) = prev_raw_inputs.get_mut(id) {
-                *prev_raw = *raw_input;
-            } else {
-                prev_raw_inputs.insert(*id, *raw_input);
-            }
-        }
-        raw_inputs.clear();
-    }
-
     pub fn connect(&mut self) {
         log::info!("Connecting to midi device: {}", self.device_name);
-        let raw_inputs = self.raw_inputs.clone();
+        let note_ons = self.note_ons.clone();
         self.connection = Some(
             self.midi_input
                 .take() // consume midi_input because it will be sent to thread
@@ -125,28 +105,18 @@ impl MidiInput {
                 .connect(
                     &self.input_port,
                     self.device_name.as_str(),
-                    // NOTE: runs on midir's thread, not the game thread. `stamp` is a
-                    // backend-specific microsecond timestamp that is currently unused
-                    // (hits are timestamped at the next frame instead; see issue #23).
+                    // NOTE: runs on midir's thread, not the game thread. Stamp arrival time
+                    // first, before any logging or locking.
                     move |stamp, message, _| {
-                        let non_midi_timestamp_ms = current_time_millis();
-                        let Some(v) =
-                            MidiInputDataRaw::parse(stamp, message, non_midi_timestamp_ms)
-                        else {
+                        let arrived_at = Instant::now();
+                        let Some(v) = MidiInputDataRaw::parse(stamp, message, arrived_at) else {
                             return;
                         };
                         info!("{}: {:?} (len = {})", stamp, v, message.len());
                         info!("{}", MIDI_FUNCTION_NAMES[v.status as usize - 128]);
-                        // Only keep hits. Storing note-offs too would let a quick release
-                        // overwrite its own note-on (same key) before the frame reads it.
-                        if !v.is_note_on() {
-                            return;
+                        if v.is_note_on() {
+                            note_ons.lock().unwrap().push(v);
                         }
-                        let mut rw: std::sync::MutexGuard<HashMap<u8, MidiInputDataRaw>> =
-                            raw_inputs.lock().unwrap();
-                        // Keyed by note number: two hits on the same pad within one frame
-                        // collapse into one.
-                        rw.insert(v.note_number, v);
                     },
                     (),
                 )
@@ -296,23 +266,24 @@ const MIDI_FUNCTION_NAMES: [&str; 128] = [
 #[cfg(test)]
 mod tests {
     use super::MidiInputDataRaw;
+    use web_time::Instant;
 
     #[test]
     fn it_ignores_short_realtime_messages() {
         // Active Sensing / Timing Clock are single-byte messages
-        assert!(MidiInputDataRaw::parse(0, &[0xFE], 0).is_none());
-        assert!(MidiInputDataRaw::parse(0, &[0xF8], 0).is_none());
+        assert!(MidiInputDataRaw::parse(0, &[0xFE], Instant::now()).is_none());
+        assert!(MidiInputDataRaw::parse(0, &[0xF8], Instant::now()).is_none());
     }
 
     #[test]
     fn it_treats_note_on_with_zero_velocity_as_note_off() {
-        let hit = MidiInputDataRaw::parse(0, &[0x99, 38, 100], 0).unwrap();
+        let hit = MidiInputDataRaw::parse(0, &[0x99, 38, 100], Instant::now()).unwrap();
         assert!(hit.is_note_on());
 
-        let release = MidiInputDataRaw::parse(0, &[0x99, 38, 0], 0).unwrap();
+        let release = MidiInputDataRaw::parse(0, &[0x99, 38, 0], Instant::now()).unwrap();
         assert!(!release.is_note_on());
 
-        let note_off = MidiInputDataRaw::parse(0, &[0x89, 38, 64], 0).unwrap();
+        let note_off = MidiInputDataRaw::parse(0, &[0x89, 38, 64], Instant::now()).unwrap();
         assert!(!note_off.is_note_on());
     }
 }

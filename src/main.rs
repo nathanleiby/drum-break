@@ -115,6 +115,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let mut ui = UI::new();
     loop {
+        audio.update_clock_estimate();
+
         let mut events = Vec::new();
         // read user's input and translate to events
         if !macroquad_console.is_open() {
