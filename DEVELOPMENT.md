@@ -22,56 +22,9 @@ To release the web version:
 - run `./release-wasm.sh`
 - commit the generated code (in `github_pages/`) and push
 
-## System Design (TODO: Fix outdated content)
+## Architecture & product docs
 
-What happens in a frame
-
-```
-- process
-  - timing info (audio clock, actual)
-  - user input (TODO: translate into events)
-- update state
-  - save user input
-  - propagate corresponding game state
-  - schedule upcoming audio events, if needed
-- draw
-```
-
-What threads are running and need to be coordinated:
-
-```
-game
-audio
-input
-```
-
-How is the project organized
-
-````
-- Input -
-```mermaid
-graph TD;
-  ui
-  audio
-  input
-
-  events --> ui
-  events --> audio
-
-  input --> events
-  audio --> events
-  ui --> events
-````
-
-```mermaid
-graph TD;
-  ui
-  audio
-  input
-  voices
-
-  input --> audio
-  audio --> ui
-
-
-```
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md): module map, frame loop, threads, time domains, scoring (with diagrams)
+- [docs/PRODUCT_ASSESSMENT.md](./docs/PRODUCT_ASSESSMENT.md): pillars, current state, levers, experiments
+- [docs/pitches/](./docs/pitches/): shaped proposals for what's next
+- [CLAUDE.md](./CLAUDE.md): quick orientation and gotchas

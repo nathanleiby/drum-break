@@ -22,4 +22,4 @@ The tool is in an alpha state.
 
 ## Development
 
-See [DEVELOPMENT.md](./DEVELOPMENT.md) for more details.
+See [DEVELOPMENT.md](./DEVELOPMENT.md) for more details, and [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) / [docs/PRODUCT_ASSESSMENT.md](./docs/PRODUCT_ASSESSMENT.md) for how it works and where it's headed.
