@@ -97,7 +97,11 @@ impl Palette {
             canvas: visuals.extreme_bg_color,
             stripe: ink.gamma_multiply(0.035),
             line: ink.gamma_multiply(0.25),
-            playhead: visuals.selection.bg_fill,
+            playhead: if visuals.dark_mode {
+                Color32::from_rgb(255, 210, 0)
+            } else {
+                Color32::from_rgb(0, 100, 240)
+            },
             extra: visuals.weak_text_color(),
         }
     }
@@ -285,13 +289,33 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
         draw_note(&mut shapes, &palette, note.instrument, note.accuracy, c, r);
     }
 
-    draw_user_hits(ui_state, &axis, &palette, &visible, &row_rect, &mut shapes);
+    draw_user_hits(
+        ui_state,
+        &axis,
+        &palette,
+        &visible,
+        &row_rect,
+        r,
+        &mut shapes,
+    );
 
-    // playhead
+    // playhead, over a band marking the 8th note being played
     let x = axis.x(ui_state.playhead_tick);
+    let now = axis.x(ui_state.playhead_tick.round());
+    shapes.push(Shape::rect_filled(
+        Rect::from_x_y_ranges(
+            (now - axis.tick_width / 2.)..=(now + axis.tick_width / 2.),
+            grid_rect.y_range(),
+        ),
+        0.,
+        palette.playhead.gamma_multiply(0.12),
+    ));
     shapes.push(Shape::line_segment(
-        [pos2(x, grid_rect.top()), pos2(x, grid_rect.bottom())],
-        (2., palette.playhead),
+        [
+            pos2(x, count_rect.bottom() - 4.),
+            pos2(x, grid_rect.bottom()),
+        ],
+        (3., palette.playhead),
     ));
 
     painter.extend(shapes);
@@ -409,6 +433,13 @@ fn draw_counts(
     }
 }
 
+/// The strip under a note head where hits are marked, so they don't cover the note. A
+/// hit's x against the note's shows how early or late it was.
+fn hit_lane(row: Rect, r: f32) -> Rect {
+    let top = row.center().y + r + 3.;
+    Rect::from_x_y_ranges(row.x_range(), top..=(top + r * 0.7).min(row.bottom() - 2.))
+}
+
 /// How many past loops of hits to show (older ones fade out).
 const HIT_HISTORY_LOOPS: i64 = 4;
 
@@ -418,6 +449,7 @@ fn draw_user_hits(
     palette: &Palette,
     visible: &[Instrument],
     row_rect: &dyn Fn(usize) -> Rect,
+    r: f32,
     shapes: &mut Vec<Shape>,
 ) {
     // Include the next loop too: early hits for its downbeat arrive during this loop.
@@ -431,16 +463,27 @@ fn draw_user_hits(
             // Early hits for the downbeat have a slightly negative beat; `grid_x` wraps
             // them into the downbeat's cell.
             let x = axis.x(hit.beat);
-            let rect = row_rect(row);
-            let color = match hit.accuracy {
-                Some(acc) => palette.accuracy(acc),
-                None => palette.extra,
-            }
-            .gamma_multiply(alpha);
+            let lane = hit_lane(row_rect(row), r);
+            let (color, width) = match hit.accuracy {
+                Some(acc) => (palette.accuracy(acc), 2.5),
+                None => (palette.extra, 2.5),
+            };
+            // the current loop's hits are bold; older loops are thin and fade out
+            let width = if age == 0 { width } else { 1.5 };
             shapes.push(Shape::line_segment(
-                [pos2(x, rect.top() + 2.), pos2(x, rect.bottom() - 2.)],
-                (2., color),
+                [pos2(x, lane.top()), pos2(x, lane.bottom())],
+                (width, color.gamma_multiply(alpha)),
             ));
+            if hit.accuracy.is_none() && age == 0 {
+                // an extra hit also gets a small mark on the note line, since it costs score
+                draw_head(
+                    shapes,
+                    HeadShape::Cross,
+                    pos2(x, row_rect(row).center().y),
+                    r * 0.35,
+                    palette.extra,
+                );
+            }
         }
     }
 }
