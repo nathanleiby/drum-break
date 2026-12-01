@@ -37,6 +37,8 @@ pub enum Events {
 
     ToggleHelpVisibility,
     ToggleEmptyTrackVisibility,
+    /// Debug view: draw notes as their timing windows.
+    ToggleTimingWindows,
     ToggleSidePanelVisibility,
 
     RefreshConnectedMidiDevice,

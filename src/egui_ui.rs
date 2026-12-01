@@ -55,6 +55,7 @@ pub struct UIState {
     strictness: Strictness,
 
     hide_empty_tracks: bool,
+    show_timing_windows: bool,
     midi_device_name: String,
     // user interaction state
     // is_dragging,
@@ -99,6 +100,7 @@ impl Default for UIState {
             strictness: Strictness::default(),
 
             hide_empty_tracks: false,
+            show_timing_windows: false,
 
             midi_device_name: "".to_string(),
         }
@@ -201,6 +203,10 @@ impl UIState {
             &self.windows,
             heard_until,
         )
+    }
+
+    pub fn set_show_timing_windows(&mut self, val: bool) {
+        self.show_timing_windows = val;
     }
 
     pub fn set_hide_empty_tracks(&mut self, val: bool) {
@@ -475,6 +481,14 @@ fn draw_right_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Even
                             }
                         }
                     });
+                let mut show_windows = ui_state.show_timing_windows;
+                if ui
+                    .checkbox(&mut show_windows, "Show timing windows")
+                    .on_hover_text("Draw each note as its windows: faded = Early/Late, solid = Correct.")
+                    .changed()
+                {
+                    events.push(Events::ToggleTimingWindows);
+                }
             });
 
             ui.separator();
@@ -623,7 +637,7 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     let current = ui_state.judge(ui_state.current_loop);
     draw_note_successes(
         &current,
-        &ui_state.windows,
+        ui_state.show_timing_windows.then_some(&ui_state.windows),
         to_screen,
         &mut shapes,
         width_scale,
@@ -966,13 +980,15 @@ fn draw_user_hit(
     ));
 }
 
-/// Each note is drawn as its timing window, centred on its beat: the full width is the
-/// miss window (a hit inside it counts as Early/Late) and the solid inner band is the
-/// Correct window. Both are in ticks, so notes get narrower at slower tempos or stricter
-/// settings.
+/// Each note is a box centred on its beat line.
+///
+/// With `windows` (a debug view), it's drawn as its timing windows instead: the full width
+/// is the miss window (a hit inside it counts as Early/Late) and the solid inner band is
+/// the Correct window. Both are in ticks, so they narrow at slower tempos or stricter
+/// settings, and the miss window maxes out at a full cell at fast tempos.
 fn draw_note_successes(
     result: &LoopResult,
-    windows: &TimingWindows,
+    windows: Option<&TimingWindows>,
     to_screen: RectTransform,
     shapes: &mut Vec<Shape>,
     width_scale: f32,
@@ -988,6 +1004,11 @@ fn draw_note_successes(
         };
         let color = accuracy_color(note.accuracy, DARKBLUE);
         let cell = rect_for_col_row(note.beat, row, to_screen, width_scale, height_scale);
+        let rounding = egui::CornerRadius::default().at_least(5);
+        let Some(windows) = windows else {
+            shapes.push(Shape::rect_filled(cell, rounding, color));
+            continue;
+        };
         let tick_width = cell.width() / (1. - 2. * CELL_PADDING);
         let band = |half_width_ticks: f64| {
             egui::Rect::from_center_size(
@@ -998,7 +1019,6 @@ fn draw_note_successes(
                 ),
             )
         };
-        let rounding = egui::CornerRadius::default().at_least(5);
         shapes.push(Shape::rect_filled(
             band(windows.miss),
             rounding,

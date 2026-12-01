@@ -29,6 +29,8 @@ pub struct Flags {
     pub help_visible: bool,
     pub hide_empty_tracks: bool,
     pub side_panels_visible: bool,
+    /// Debug view: draw each note as its timing windows.
+    pub show_timing_windows: bool,
 }
 
 impl Flags {
@@ -39,6 +41,7 @@ impl Flags {
             help_visible: false,
             hide_empty_tracks: false,
             side_panels_visible: false,
+            show_timing_windows: false,
         }
     }
 }
@@ -146,6 +149,7 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
     ui_state.set_strictness(gs.strictness);
     ui_state.set_is_help_visible(gs.flags.help_visible);
     ui_state.set_hide_empty_tracks(gs.flags.hide_empty_tracks);
+    ui_state.set_show_timing_windows(gs.flags.show_timing_windows);
     ui_state.set_midi_device_name(midi_device_name);
     ui_state
 }
@@ -384,6 +388,9 @@ pub fn process_user_events(
             }
             Events::ToggleEmptyTrackVisibility => {
                 gs.flags.hide_empty_tracks = !gs.flags.hide_empty_tracks;
+            }
+            Events::ToggleTimingWindows => {
+                gs.flags.show_timing_windows = !gs.flags.show_timing_windows;
             }
             Events::ToggleSidePanelVisibility => {
                 gs.flags.side_panels_visible = !gs.flags.side_panels_visible;

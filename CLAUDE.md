@@ -71,8 +71,8 @@ hits and playback share one time base.
 - **Beats are drawn at the centre of their grid cells** (`timebase::grid_x`): cell `c`
   covers ticks `[c − ½, c + ½)`, and grid lines run through the beats. A sound plays as
   the playhead crosses the middle of its note, and early/late hits land in the left/right
-  half of the note. Notes are drawn as their timing windows (full width = miss window,
-  solid band = correct window), so they narrow at slow tempos and strict settings.
+  half of the note. Advanced View → Timing → "Show timing windows" is a debug view that
+  draws each note as its windows (full width = miss, solid band = correct).
 - **`hit_offset_ms`** (confy `AppConfig`, formerly `output_latency_ms`) is how late hits
   register vs. the sound played along with (audio + MIDI latency + habits). Calibrate with
   `=` (tap along with the metronome; median of the last 8 taps against the nearest
