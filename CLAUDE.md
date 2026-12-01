@@ -68,6 +68,9 @@ hits and playback share one time base.
   Nothing downstream should apply the offset again.
 - **The playhead is the clock itself** (`playhead_tick`, no offset): sounds play as the
   clock reaches them. Don't shift it by `hit_offset_ms`.
+- **Beats are drawn at the centre of their grid cells** (`timebase::grid_x`): cell `c`
+  covers ticks `[c − ½, c + ½)`. A sound plays as the playhead crosses the middle of its
+  note, and early/late hits land in the left/right half of the note.
 - **`hit_offset_ms`** (confy `AppConfig`, formerly `output_latency_ms`) is how late hits
   register vs. the sound played along with (audio + MIDI latency + habits). Calibrate with
   `=` (tap along with the metronome; median of the last 8 taps against the nearest

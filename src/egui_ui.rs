@@ -20,6 +20,7 @@ use crate::{
     consts::{UserHit, ALL_INSTRUMENTS},
     events::Events,
     score::{judge_loop, Accuracy, LoopResult, Strictness, TimingWindows},
+    timebase::grid_x,
     voices::{Instrument, Voices},
 };
 
@@ -627,9 +628,7 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     );
 
     draw_current_beat(
-        ui_state
-            .playhead_tick
-            .rem_euclid(ui_state.beats_per_loop as f64) as f32,
+        ui_state.playhead_tick,
         to_screen,
         ui,
         &mut shapes,
@@ -739,6 +738,8 @@ fn draw_horizontal_lines(
     }
 }
 
+/// The cell for column `beat`. A note at tick `beat` is centred in it (see `grid_x`), so
+/// grid lines sit half a beat either side of each note.
 fn rect_for_col_row(
     beat: f64,
     row: usize,
@@ -764,13 +765,15 @@ fn rect_for_col_row(
 }
 
 fn draw_current_beat(
-    current_beat: f32,
+    playhead_tick: f64,
     to_screen: RectTransform,
     ui: &egui::Ui,
     shapes: &mut Vec<Shape>,
     beats_per_loop: usize,
 ) {
-    let base_pos = pos2((current_beat / (beats_per_loop as f32)) * VIRTUAL_WIDTH, 0.);
+    let x =
+        grid_x(playhead_tick, beats_per_loop as f64) as f32 / beats_per_loop as f32 * VIRTUAL_WIDTH;
+    let base_pos = pos2(x - 1., 0.);
     let t_rect = to_screen.transform_rect(egui::Rect {
         min: base_pos,
         max: base_pos + egui::Vec2::new(2., VIRTUAL_HEIGHT),
@@ -845,17 +848,11 @@ fn draw_user_hit(
     height_scale: f32,
     beats_per_loop: usize,
 ) {
-    // Early hits for the downbeat have a slightly negative loop-relative beat; draw them at
-    // the right edge, where they were played.
-    let beats_per_loop = beats_per_loop as f64;
-    let beat = if beat < 0. {
-        beat + beats_per_loop
-    } else {
-        beat
-    };
-    let x = (beat / beats_per_loop) as f32 * VIRTUAL_WIDTH;
+    // Early hits for the downbeat have a slightly negative loop-relative beat; `grid_x`
+    // wraps them into the downbeat's cell.
+    let x = grid_x(beat, beats_per_loop as f64) as f32 / beats_per_loop as f32 * VIRTUAL_WIDTH;
 
-    let base_pos = pos2(x, row as f32 * height_scale);
+    let base_pos = pos2(x - 1., row as f32 * height_scale);
     let t_rect = to_screen.transform_rect(egui::Rect {
         min: base_pos,
         max: base_pos + egui::Vec2::new(2., height_scale * 0.95),

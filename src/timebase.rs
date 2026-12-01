@@ -29,6 +29,16 @@ pub fn offset_from_grid(tick: f64, grid: f64) -> f64 {
     tick - (tick / grid).round() * grid
 }
 
+/// Horizontal position on the beat grid, in cells, of a tick (absolute or loop-relative).
+///
+/// Each beat is drawn at the *centre* of its cell: cell `c` covers ticks `[c − ½, c + ½)`.
+/// A perfect hit lands mid-note, early hits on its left half and late hits on its right,
+/// and the sound plays as the playhead crosses the middle of the note. Wraps to
+/// `[0, beats_per_loop)`, so an early hit for the downbeat lands in cell 0.
+pub fn grid_x(tick: f64, beats_per_loop: f64) -> f64 {
+    (tick + 0.5).rem_euclid(beats_per_loop)
+}
+
 /// Median of a slice (None if empty). Used for calibration, which must be robust to the
 /// occasional stray tap.
 pub fn median(values: &[f64]) -> Option<f64> {
@@ -261,6 +271,23 @@ mod tests {
         assert!((offset_from_grid(4.1, 2.) - 0.1).abs() < 1e-9);
         assert!((offset_from_grid(3.9, 2.) + 0.1).abs() < 1e-9);
         assert!((offset_from_grid(-0.1, 2.) + 0.1).abs() < 1e-9);
+    }
+
+    #[test]
+    fn it_centres_beats_in_grid_cells() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        assert!(close(grid_x(0., 16.), 0.5));
+        assert!(close(grid_x(3., 16.), 3.5));
+        // early/late hits stay inside their note's cell
+        assert!(close(grid_x(2.8, 16.), 3.3));
+        assert!(close(grid_x(3.2, 16.), 3.7));
+        // an early downbeat hit (negative, or just before the loop end) lands in cell 0
+        assert!(close(grid_x(-0.2, 16.), 0.3));
+        assert!(close(grid_x(15.8, 16.), 0.3));
+        assert!(close(grid_x(15.4, 16.), 15.9));
+        // absolute ticks in later loops
+        assert!(close(grid_x(16., 16.), 0.5));
+        assert!(close(grid_x(37., 16.), 5.5));
     }
 
     #[test]
