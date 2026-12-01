@@ -59,14 +59,10 @@ struct Egui {
 static mut EGUI: Option<Egui> = None;
 
 fn get_egui() -> &'static mut Egui {
-    unsafe {
-        if let Some(egui) = EGUI.as_mut() {
-            egui
-        } else {
-            EGUI = Some(Egui::new());
-            EGUI.as_mut().unwrap()
-        }
-    }
+    // SAFETY: macroquad runs everything on one thread, and callers don't hold the returned
+    // reference across calls. Going through a raw pointer avoids creating a reference to the
+    // `static mut` itself (the `static_mut_refs` lint, a hard error in edition 2024).
+    unsafe { (*std::ptr::addr_of_mut!(EGUI)).get_or_insert_with(Egui::new) }
 }
 
 impl Egui {
