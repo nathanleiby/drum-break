@@ -4,7 +4,7 @@ use std::{env, fs};
 use crate::audio::Audio;
 use crate::config::AppConfig;
 use crate::consts::DEFAULT_BEATS_PER_LOOP;
-use crate::egui_ui::UIState;
+use crate::egui_ui::{UIState, UI_LOOKBACK_LOOPS};
 use crate::midi_input_handler::MidiInputHandler;
 use crate::score::{judge_loop, Strictness, TimingWindows};
 use crate::time::current_time_millis;
@@ -116,7 +116,11 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
     ui_state.set_bpm(audio.get_bpm() as f32);
     ui_state.set_beats_per_loop(gs.beats_per_loop);
     ui_state.set_output_latency_ms(audio.get_output_latency_ms());
-    ui_state.set_user_hits(&audio.user_hits);
+    // Only hand the UI the hits it can show (it judges recent loops every frame), not the
+    // whole session. One extra loop of margin covers hits assigned early to the next loop.
+    let lookback_loops = UI_LOOKBACK_LOOPS + 1;
+    let since_tick = (audio.current_loop() - lookback_loops) as f64 * gs.beats_per_loop as f64;
+    ui_state.set_user_hits(audio.hits_since(since_tick));
     ui_state.set_desired_hits(&gs.voices);
     ui_state.set_are_side_panels_visible(gs.flags.side_panels_visible);
     ui_state.set_metronome_enabled(audio.is_metronome_enabled());

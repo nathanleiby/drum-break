@@ -722,6 +722,9 @@ fn draw_current_beat(
 /// How many past loops of hits to show (older ones fade out).
 const HIT_HISTORY_LOOPS: i64 = 4;
 
+/// How many past loops the UI needs hits for (Gold Mode panel shows the last 5).
+pub const UI_LOOKBACK_LOOPS: i64 = 5;
+
 fn draw_user_hits(
     ui_state: &UIState,
     to_screen: RectTransform,
@@ -854,7 +857,7 @@ fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
     let mut s = String::new();
 
     let mut points: Vec<[f64; 2]> = vec![];
-    for i in 1..=5 {
+    for i in 1..=UI_LOOKBACK_LOOPS {
         let result = ui_state.judge(ui_state.current_loop - i);
 
         // Simpler than chart.. TODO: support for colored emoji

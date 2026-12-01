@@ -43,6 +43,7 @@ pub struct Audio {
     metronome_sound: Option<StaticSoundData>,
 
     /// Hits in *heard* time, i.e. already corrected for `output_latency_ms`.
+    /// Kept sorted by `clock_tick` (see `track_user_hit`, `hits_since`).
     pub user_hits: Vec<UserHit>,
     /// Recent calibration tap offsets, in ms (raw, uncorrected).
     calibration_input: VecDeque<f64>,
@@ -278,8 +279,17 @@ impl Audio {
             return;
         }
         let tick = self.clock_tick_at(at) - self.output_latency_ticks();
-        self.user_hits.push(UserHit::new(instrument, tick));
+        // Almost always appends; hits can arrive slightly out of order across a frame or
+        // after a latency change.
+        let idx = self.user_hits.partition_point(|h| h.clock_tick <= tick);
+        self.user_hits.insert(idx, UserHit::new(instrument, tick));
         log::debug!("Capture {:?} at heard tick {:.3}", instrument, tick);
+    }
+
+    /// Hits at or after `tick` (cheap: `user_hits` is sorted).
+    pub fn hits_since(&self, tick: f64) -> &[UserHit] {
+        let idx = self.user_hits.partition_point(|h| h.clock_tick < tick);
+        &self.user_hits[idx..]
     }
 
     /// Calibration tap: the player hits along with the metronome clicks they *hear*.
