@@ -42,6 +42,8 @@ pub struct UIState {
 
     pub(crate) show_empty_tracks: bool,
     pub(crate) show_timing_windows: bool,
+    /// Scrolling view: the music moves past a fixed playhead.
+    pub(crate) scrolling: bool,
     pub(crate) midi_device_name: String,
     // user interaction state
     // is_dragging,
@@ -87,6 +89,7 @@ impl Default for UIState {
 
             show_empty_tracks: false,
             show_timing_windows: false,
+            scrolling: false,
 
             midi_device_name: "".to_string(),
         }
@@ -195,6 +198,10 @@ impl UIState {
         self.show_timing_windows = val;
     }
 
+    pub fn set_scrolling(&mut self, val: bool) {
+        self.scrolling = val;
+    }
+
     pub fn set_show_empty_tracks(&mut self, val: bool) {
         self.show_empty_tracks = val;
     }
@@ -233,6 +240,7 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
         ("Up / Down", "BPM +1 / -1"),
         ("Right / Left (hold)", "BPM up / down quickly"),
         ("m", "Toggle metronome"),
+        ("f", "Scrolling view on / off"),
         ("r", "Clear your hits"),
         (
             "=",
@@ -347,6 +355,18 @@ fn draw_top_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events
                         }
                     }
                 });
+
+            ui.separator();
+
+            if ui
+                .selectable_label(ui_state.scrolling, "Scroll")
+                .on_hover_text(
+                    "Move the music past a fixed playhead, so you can always read ahead (f)",
+                )
+                .clicked()
+            {
+                events.push(Events::ToggleScrolling);
+            }
 
             ui.separator();
 

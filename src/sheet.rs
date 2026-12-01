@@ -54,25 +54,82 @@ const COUNT_ROW_HEIGHT: f32 = 22.;
 /// Rows stop growing past this, so a three-drum groove isn't drawn with giant notes.
 const MAX_ROW_HEIGHT: f32 = 96.;
 
+/// In the scrolling view, this fraction of the visible span is behind the playhead.
+const SCROLL_LEAD: f64 = 0.25;
+
 /// Maps musical time (ticks) to x on screen.
+///
+/// A *page* (the default) shows one loop, and the playhead sweeps across it and wraps. A
+/// *scrolling* view keeps the playhead still and moves the music past it, so what's coming
+/// is always ahead of it, across the end of the loop too.
 #[derive(Clone, Copy)]
 struct TimeAxis {
     left: f32,
     /// Width of one tick (an 8th note).
     tick_width: f32,
     beats_per_loop: usize,
+    /// Scrolling: the (absolute) tick at the left edge.
+    scroll_start: Option<f64>,
 }
 
 impl TimeAxis {
-    /// x of a tick (absolute or loop-relative). Each beat is centred in its cell (`grid_x`).
-    fn x(&self, tick: f64) -> f32 {
-        self.left + grid_x(tick, self.beats_per_loop as f64) as f32 * self.tick_width
+    fn len(&self) -> i64 {
+        self.beats_per_loop as i64
     }
 
-    /// The (loop-relative) beat whose cell contains `x`.
+    /// x of a tick: absolute when scrolling; on a page, absolute or loop-relative (each beat
+    /// is centred in its cell, see `grid_x`).
+    fn x(&self, tick: f64) -> f32 {
+        match self.scroll_start {
+            None => self.left + grid_x(tick, self.beats_per_loop as f64) as f32 * self.tick_width,
+            Some(start) => self.left + (tick - start) as f32 * self.tick_width,
+        }
+    }
+
+    /// The beats on screen, as ticks to pass to `x`.
+    fn beats(&self) -> std::ops::RangeInclusive<i64> {
+        match self.scroll_start {
+            None => 0..=self.len() - 1,
+            Some(start) => (start.ceil() as i64)..=((start + self.len() as f64).floor() as i64),
+        }
+    }
+
+    /// Position of a beat within its loop.
+    fn in_loop(&self, beat: i64) -> usize {
+        beat.rem_euclid(self.len()) as usize
+    }
+
+    /// The (loop-relative) beat drawn nearest `x`.
     fn beat_at(&self, x: f32) -> Option<usize> {
-        let col = ((x - self.left) / self.tick_width).floor();
-        (col >= 0. && (col as usize) < self.beats_per_loop).then_some(col as usize)
+        let cells = (x - self.left) / self.tick_width;
+        match self.scroll_start {
+            None => {
+                let col = cells.floor();
+                (col >= 0. && (col as usize) < self.beats_per_loop).then_some(col as usize)
+            }
+            Some(start) => Some(self.in_loop((start + cells as f64).round() as i64)),
+        }
+    }
+
+    /// The loops whose notes are on screen (never before the first loop).
+    fn loops(&self, current_loop: i64) -> std::ops::RangeInclusive<i64> {
+        match self.scroll_start {
+            None => current_loop..=current_loop,
+            Some(start) => {
+                let len = self.len() as f64;
+                let first = ((start - 1.) / len).floor() as i64;
+                let last = ((start + len + 1.) / len).floor() as i64;
+                first.max(0)..=last.max(0)
+            }
+        }
+    }
+
+    /// The tick to draw loop-relative `beat` of loop `loop_idx` at.
+    fn tick_of(&self, loop_idx: i64, beat: f64) -> f64 {
+        match self.scroll_start {
+            None => beat,
+            Some(_) => (loop_idx * self.len()) as f64 + beat,
+        }
     }
 }
 
@@ -203,6 +260,9 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
         left: grid_rect.left(),
         tick_width: grid_rect.width() / len as f32,
         beats_per_loop: len,
+        scroll_start: ui_state
+            .scrolling
+            .then_some(ui_state.playhead_tick - SCROLL_LEAD * len as f64),
     };
     let row_rect = |row: usize| {
         Rect::from_min_size(
@@ -243,23 +303,31 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
         shapes.push(Shape::rect_filled(row_rect(row), 0., palette.stripe));
     }
     let per_quarter = TICKS_PER_QUARTER_NOTE as usize;
-    for col in (per_quarter..len).step_by(2 * per_quarter) {
-        let left = axis.left + col as f32 * axis.tick_width;
-        shapes.push(Shape::rect_filled(
-            Rect::from_x_y_ranges(
-                left..=left + per_quarter as f32 * axis.tick_width,
-                grid_rect.y_range(),
-            ),
-            0.,
-            palette.stripe,
-        ));
+    for beat in axis.beats() {
+        if (axis.in_loop(beat) / per_quarter) % 2 == 1 {
+            let x = axis.x(beat as f64);
+            shapes.push(Shape::rect_filled(
+                Rect::from_x_y_ranges(
+                    (x - axis.tick_width / 2.)..=(x + axis.tick_width / 2.),
+                    grid_rect.y_range(),
+                ),
+                0.,
+                palette.stripe,
+            ));
+        }
     }
 
-    // lines through each beat: strongest on bars, then quarter notes, dashed 8ths
-    for col in 0..len {
-        let x = axis.x(col as f64);
+    // lines through each beat: strongest on bars (and the start of the loop when
+    // scrolling), then quarter notes, dashed 8ths
+    for beat in axis.beats() {
+        let x = axis.x(beat as f64);
         let points = [pos2(x, grid_rect.top()), pos2(x, grid_rect.bottom())];
+        let col = axis.in_loop(beat);
         match beat_line(col) {
+            BeatLine::Bar if col == 0 && ui_state.scrolling => shapes.push(Shape::line_segment(
+                points,
+                (4., palette.ink.gamma_multiply(0.5)),
+            )),
             BeatLine::Bar => shapes.push(Shape::line_segment(points, (2.5, palette.line))),
             BeatLine::Quarter => shapes.push(Shape::line_segment(points, (1., palette.line))),
             BeatLine::Eighth => {
@@ -271,11 +339,18 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     // notes
     let r = head_radius(axis.tick_width, row_height);
     let windows = ui_state.show_timing_windows.then_some(&ui_state.windows);
-    for note in ui_state.judge(ui_state.current_loop).notes {
+    let notes = axis.loops(ui_state.current_loop).flat_map(|loop_idx| {
+        ui_state
+            .judge(loop_idx)
+            .notes
+            .into_iter()
+            .map(move |note| (axis.tick_of(loop_idx, note.beat), note))
+    });
+    for (tick, note) in notes {
         let Some(row) = visible.iter().position(|i| *i == note.instrument) else {
             continue;
         };
-        let c = pos2(axis.x(note.beat), row_rect(row).center().y);
+        let c = pos2(axis.x(tick), row_rect(row).center().y);
         if let Some(windows) = windows {
             draw_timing_windows(
                 &mut shapes,
@@ -318,9 +393,18 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
         (3., palette.playhead),
     ));
 
-    painter.extend(shapes);
+    painter.with_clip_rect(grid_rect.expand(2.)).extend(shapes);
 
-    draw_counts(&painter, ui, count_rect, &axis, ui_state.playhead_tick);
+    draw_counts(
+        &painter.with_clip_rect(Rect::from_x_y_ranges(
+            grid_rect.x_range(),
+            count_rect.y_range(),
+        )),
+        ui,
+        count_rect,
+        &axis,
+        ui_state.playhead_tick,
+    );
 
     draw_labels(&painter, ui, &palette, label_rect, row_height, &visible);
 
@@ -476,10 +560,17 @@ fn draw_counts(
     axis: &TimeAxis,
     playhead_tick: f64,
 ) {
-    let current_col = grid_x(playhead_tick, axis.beats_per_loop as f64).floor() as usize;
-    for col in 0..axis.beats_per_loop {
+    // the beat whose cell the playhead is in
+    let current = match axis.scroll_start {
+        None => {
+            axis.in_loop(grid_x(playhead_tick, axis.beats_per_loop as f64).floor() as i64) as i64
+        }
+        Some(_) => playhead_tick.round() as i64,
+    };
+    for beat in axis.beats() {
+        let col = axis.in_loop(beat);
         let is_quarter = beat_line(col) != BeatLine::Eighth;
-        let color = if col == current_col {
+        let color = if beat == current {
             ui.visuals().strong_text_color()
         } else if is_quarter {
             ui.visuals().text_color()
@@ -488,7 +579,7 @@ fn draw_counts(
         };
         let size = if is_quarter { 15. } else { 12. };
         painter.text(
-            pos2(axis.x(col as f64), count_rect.center().y),
+            pos2(axis.x(beat as f64), count_rect.center().y),
             egui::Align2::CENTER_CENTER,
             count_label(col),
             egui::FontId::proportional(size),
@@ -516,17 +607,26 @@ fn draw_user_hits(
     r: f32,
     shapes: &mut Vec<Shape>,
 ) {
-    // Include the next loop too: early hits for its downbeat arrive during this loop.
-    for loop_idx in (ui_state.current_loop - HIT_HISTORY_LOOPS + 1)..=(ui_state.current_loop + 1) {
-        let age = (ui_state.current_loop - loop_idx).max(0);
+    // On a page, earlier loops' hits are overlaid (fading). Include the next loop too:
+    // early hits for its downbeat arrive during this loop. Scrolling shows each loop's
+    // hits where they happened.
+    let loops = match axis.scroll_start {
+        None => (ui_state.current_loop - HIT_HISTORY_LOOPS + 1)..=(ui_state.current_loop + 1),
+        Some(_) => axis.loops(ui_state.current_loop),
+    };
+    for loop_idx in loops {
+        let age = match axis.scroll_start {
+            None => (ui_state.current_loop - loop_idx).max(0),
+            Some(_) => 0,
+        };
         let alpha = 1. - age as f32 / HIT_HISTORY_LOOPS as f32;
         for hit in ui_state.judge(loop_idx).hits {
             let Some(row) = visible.iter().position(|i| *i == hit.instrument) else {
                 continue;
             };
-            // Early hits for the downbeat have a slightly negative beat; `grid_x` wraps
-            // them into the downbeat's cell.
-            let x = axis.x(hit.beat);
+            // Early hits for the downbeat have a slightly negative beat; on a page, `grid_x`
+            // wraps them into the downbeat's cell.
+            let x = axis.x(axis.tick_of(loop_idx, hit.beat));
             let lane = hit_lane(row_rect(row), r);
             let (color, width) = match hit.accuracy {
                 Some(acc) => (palette.accuracy(acc), 2.5),

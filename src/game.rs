@@ -150,6 +150,7 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
     ui_state.set_is_help_visible(gs.flags.help_visible);
     ui_state.set_show_empty_tracks(gs.flags.show_empty_tracks);
     ui_state.set_show_timing_windows(gs.flags.show_timing_windows);
+    ui_state.set_scrolling(gs.config.scrolling);
     ui_state.set_midi_device_name(midi_device_name);
     ui_state
 }
@@ -391,6 +392,10 @@ pub fn process_user_events(
             }
             Events::ToggleTimingWindows => {
                 gs.flags.show_timing_windows = !gs.flags.show_timing_windows;
+            }
+            Events::ToggleScrolling => {
+                gs.config.scrolling = !gs.config.scrolling;
+                gs.config_dirty = true;
             }
             Events::ToggleSidePanelVisibility => {
                 gs.flags.side_panels_visible = !gs.flags.side_panels_visible;

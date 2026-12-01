@@ -79,6 +79,7 @@ impl KeyboardInputHandler {
                 Key::ArrowUp => Events::ChangeBPM { delta: 1. },
                 Key::ArrowDown => Events::ChangeBPM { delta: -1. },
                 Key::M => Events::ToggleMetronome,
+                Key::F => Events::ToggleScrolling,
                 Key::Z => Events::ToggleDebugMode,
                 Key::A => Events::ToggleDevToolsVisibility,
                 Key::Q => Events::Quit,

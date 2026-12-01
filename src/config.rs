@@ -27,6 +27,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub metronome_enabled: bool,
 
+    /// Scrolling view: the music moves past a fixed playhead.
+    #[serde(default)]
+    pub scrolling: bool,
+
     /// Volumes, as amplitudes in 0..=1 (#11).
     #[serde(default = "full_volume")]
     pub master_volume: f64,
@@ -52,6 +56,7 @@ impl Default for AppConfig {
             last_loop: None,
             last_bpm: None,
             metronome_enabled: false,
+            scrolling: false,
             master_volume: full_volume(),
             groove_volume: full_volume(),
             metronome_volume: full_volume(),

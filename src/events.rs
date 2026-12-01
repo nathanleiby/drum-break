@@ -40,6 +40,8 @@ pub enum Events {
     /// Debug view: draw notes as their timing windows.
     ToggleTimingWindows,
     ToggleSidePanelVisibility,
+    /// Scrolling view (music moves past a fixed playhead) on / off.
+    ToggleScrolling,
 
     RefreshConnectedMidiDevice,
 

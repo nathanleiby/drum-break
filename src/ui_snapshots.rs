@@ -110,6 +110,12 @@ fn render_ui_snapshots() {
             SIZE,
         );
         render(
+            &format!("{name}_scroll"),
+            state_for(loop_file, beat, |s| s.set_scrolling(true)),
+            egui::Theme::Light,
+            SIZE,
+        );
+        render(
             &format!("{name}_dark"),
             state_for(loop_file, beat, |_| {}),
             egui::Theme::Dark,
