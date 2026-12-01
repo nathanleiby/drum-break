@@ -7,7 +7,7 @@ files touched, rabbit holes, no-gos, success criteria).
 
 | # | Pitch | Pillar | Appetite | Depends on |
 |---|---|---|---|---|
-| 01 | [Trustworthy Timing](01-trustworthy-timing.md) | Honest feedback | 1–2 wks | none |
+| 01 | [Trustworthy Timing](01-trustworthy-timing.md) ✅ mostly shipped | Honest feedback | 1–2 wks | none |
 | 02 | [Practice Journal and Tendency Report](02-practice-journal.md) | Progress made visible | ~1 wk | 01 (can start in parallel) |
 | 03 | [Groove Library](03-groove-library.md) | Your material | 1–2 wks | none |
 | 04 | [Coach Mode](04-coach-mode.md) | Deliberate-practice loop | ~2 wks | 01, 02 (03 nice to have) |

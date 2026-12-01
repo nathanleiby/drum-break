@@ -228,3 +228,28 @@ flowchart LR
   inline (latency units, unused dev-tools margins, summary vs. grid latency, extras not
   penalized).
 - Fixed clippy errors under the newer toolchain, so `just lint` is clean again.
+
+## Status update (2026-11-30, after the follow-up work)
+
+Most of Pitch 01 and several smaller findings have shipped (see `git log`):
+
+| Finding | Status |
+|---|---|
+| Frame-quantized MIDI input; buffer-stepped clock | ✅ Hits are stamped on MIDI arrival and placed with `ClockEstimator` (~1.5ms jitter vs ~12ms raw, measured) |
+| Latency unit/sign bugs; calibration in wrong units | ✅ A single `output_latency_ms`, applied once at record time. The legacy config is migrated exactly. Calibration uses the median of 8 taps |
+| Grid vs. Gold Mode disagree | ✅ A single `judge_loop` path |
+| Extra hits are free; one hit satisfies two notes (#21) | ✅ One-to-one matching; extras lower the score and block an ace |
+| Tempo-relative windows | ✅ Windows in ms with a Strictness setting (legacy mode kept) |
+| Dev-tools margins unused | ✅ Replaced by Strictness; dev tools show live windows |
+| UI cost grows with session length | ✅ The UI gets only recent hits (sorted, binary search) |
+| Loop JSON limited to 6 instruments; one bad file breaks launch | ✅ All 10 instruments; bad files are skipped |
+| Alesis Nitro mapping incomplete; first MIDI port only; per-frame mapping/log spam | ✅ Fixed |
+| Guided calibration modal; robot-drummer end-to-end harness | ⏳ Not done (see Pitch 01) |
+| Progress over time (P3), content pipeline (P4), coaching (P2) | ⏳ Pitches 02–04 |
+
+Revised scores: **P1 Honest feedback 2 → 4** (pending validation on a real kit),
+**P4 Your material 2 → 2.5**. The rest are unchanged.
+
+**Needs a human with a kit:** recalibrate once (`m` for the metronome, then tap `=` along
+with it ~8 times). Then sanity-check that a steady groove you play well shows mostly
+green and that Gold Mode triggers.

@@ -1,7 +1,7 @@
 # Architecture
 
-_Last audited: 2026-11-30 (v0.0.17). This replaces the outdated "System Design" section
-that used to be in DEVELOPMENT.md._
+_Last updated: 2026-11-30, after the Pitch 01 (Trustworthy Timing) changes. This replaces
+the outdated "System Design" section that used to be in DEVELOPMENT.md._
 
 ## Stack
 
@@ -11,28 +11,29 @@ that used to be in DEVELOPMENT.md._
 | UI | egui 0.28 + `egui_plot` | Rendered via **vendored** `egui_macroquad` / `egui_miniquad` (pinned `miniquad =0.4.5`) |
 | Audio + master clock | [kira 0.9](https://tesselode.github.io/kira/) | Samples are scheduled on a Kira `Clock`; the clock is the app's source of truth for time |
 | MIDI in | [midir 0.9](https://github.com/Boddlnagg/midir) | Callback thread writes into `Arc<Mutex<HashMap>>` |
-| Config | `confy` | Persists only `audio_latency_seconds` |
+| Config | `confy` | Persists `output_latency_ms` and `strictness` |
 | Content | `include_dir!` of `assets/loops/*.json` | Loops are compiled into the binary |
 | Web | `wasm-bindgen` plus a sed-patched JS shim (`wasm-bindgen-macroquad.sh`) | Output committed to `github_pages/` |
 
-About 3k lines of app code in `src/`. Tests cover `score.rs`, `voices.rs` and `midi.rs`.
+About 3k lines of app code in `src/`. Tests cover `score.rs`, `timebase.rs`, `voices.rs`,
+`config.rs`, `midi.rs` and `midi_input_handler.rs`.
 
 ## Module map
 
 ```mermaid
 graph TD
   main["main.rs<br/>frame loop, loop loading"]
-  game["game.rs<br/>GameState, event processing,<br/>Gold Mode, metric logging"]
+  game["game.rs<br/>GameState, event processing,<br/>loop completion, Gold Mode, metrics"]
   events["events.rs<br/>Events enum"]
   kb["keyboard_input_handler.rs"]
-  midiH["midi_input_handler.rs<br/>device → instrument mapping"]
-  midi["midi.rs<br/>midir connection (own thread)"]
+  midiH["midi_input_handler.rs<br/>DeviceMapping → instrument"]
+  midi["midi.rs<br/>midir connection (own thread),<br/>arrival-timestamped note-ons"]
   ui["ui.rs<br/>event buffer wrapper"]
   egui["egui_ui.rs<br/>UIState, panels, beat grid"]
-  audio["audio.rs<br/>Kira clock, scheduling,<br/>user_hits, calibration"]
-  score["score.rs<br/>accuracy + loop summaries"]
+  audio["audio.rs<br/>Kira clock, scheduling,<br/>user_hits (heard time), calibration"]
+  timebase["timebase.rs<br/>ms⇄ticks, ClockEstimator"]
+  score["score.rs<br/>judge_loop, Strictness"]
   voices["voices.rs<br/>Instrument, Voices, Loop (JSON)"]
-  consts["consts.rs<br/>ALL_INSTRUMENTS, UserHit, TxMsg"]
   config["config.rs<br/>confy AppConfig"]
 
   main --> game & audio & ui & kb & midiH
@@ -41,11 +42,10 @@ graph TD
   midi --> midiH
   ui -->|Events| main
   ui --> egui
-  game --> audio & score & voices & config
-  audio -->|"TxMsg::StartingLoop (mpsc)"| game
+  game --> audio & score & config
   egui --> score
-  score --> voices & consts
-  audio --> voices & consts
+  audio --> timebase
+  score --> timebase & voices
 ```
 
 The intended pattern is **input → `Events` → state mutation → render**. Input handlers
@@ -57,21 +57,23 @@ mutates state in response to them.
 ```mermaid
 sequenceDiagram
   participant MQ as macroquad frame
+  participant A as Audio (Kira clock)
   participant In as Keyboard / MIDI / UI buffer
   participant G as game.rs
-  participant A as Audio (Kira clock)
   participant U as egui_ui
 
+  MQ->>A: update_clock_estimate()
   MQ->>In: process() / flush_events()
-  In-->>MQ: Vec<Events>
-  MQ->>G: process_system_events(rx)
-  Note over G: on StartingLoop: score previous loop,<br/>write log/user_metric-*.json, Gold Mode
+  In-->>MQ: Vec<Events> (UserHit carries an Instant)
+  MQ->>G: update_windows (Strictness ms → ticks @ BPM)
+  MQ->>G: process_loop_completion
+  Note over G: when heard time passes (n+1)·L − miss:<br/>judge_loop(n) → metric file, Gold Mode
   MQ->>G: process_user_events(events)
-  G->>A: track_user_hit / set_bpm / toggle_pause ...
+  G->>A: track_user_hit(ins, at) / set_bpm / ...
   MQ->>A: schedule(voices)
   Note over A: schedule samples for (last_scheduled, now+2 ticks]
-  MQ->>U: render(compute_ui_state(gs, audio, midi))
-  Note over U: clones all user_hits + voices,<br/>recomputes accuracy for every note
+  MQ->>U: render(compute_ui_state(...))
+  Note over U: gets only the last ~6 loops of hits,<br/>judges current loop + recent history
   MQ->>MQ: next_frame().await
 ```
 
@@ -86,16 +88,12 @@ graph LR
     clock[Clock + mixer]
   end
   subgraph midir callback thread
-    cb[MIDI callback]
+    cb[MIDI callback:<br/>Instant::now, parse, filter note-ons]
   end
-  cb -- "Mutex&lt;HashMap&lt;note, MidiInputDataRaw&gt;&gt;" --> loop
+  cb -- "Mutex&lt;Vec&lt;MidiInputDataRaw&gt;&gt;" --> loop
   loop -- "play(sound @ ClockTime)" --> clock
-  loop -- "clock.time() (polled)" --> clock
+  loop -- "clock.time() (polled each frame)" --> clock
 ```
-
-`TxMsg::StartingLoop` is sent over `mpsc` but **from the main thread to itself**.
-`Audio::schedule` → `check_if_new_beat_or_new_loop` detects the integer beat crossing
-zero. The channel works as a deferred event queue, not a cross-thread one.
 
 ## Data model
 
@@ -107,8 +105,7 @@ classDiagram
     voices: VoicesFromJSON
   }
   class VoicesFromJSON {
-    closed_hihat, snare, kick,
-    open_hihat, ride, crash: Vec~f64~
+    all 10 instruments, each optional: Vec~f64~
   }
   class Voices {
     data: Vec~Voice~  // one per ALL_INSTRUMENTS
@@ -117,19 +114,23 @@ classDiagram
   }
   class UserHit {
     instrument: Instrument
-    clock_tick: f64  // absolute ticks since clock start
-    beat(beats_per_loop) = clock_tick % len
+    clock_tick: f64  // absolute, HEARD time (latency-corrected)
   }
   class GameState {
     voices, loops, selected_loop_idx
     gold_mode, flags
-    correct_margin, miss_margin  // edited in dev tools, unused
-    beats_per_loop
+    strictness, windows (derived)
+    beats_per_loop, last_completed_loop
   }
   class Audio {
-    clock, bpm, beats_per_loop
-    user_hits: Vec~UserHit~  // grows for whole session
-    configured_audio_latency_seconds
+    clock, clock_estimator, bpm, beats_per_loop
+    user_hits: Vec~UserHit~  // sorted by clock_tick
+    output_latency_ms
+  }
+  class LoopResult {
+    notes: Vec~NoteResult~  // accuracy + offset per desired note
+    hits: Vec~HitResult~   // matched accuracy, or None = extra
+    score() is_ace() extras()
   }
   Loop --> VoicesFromJSON
   VoicesFromJSON ..> Voices : new_from_voices_old_model
@@ -141,66 +142,59 @@ Loop JSON files also carry `id` (uuid) and `name`. serde ignores both today.
 
 Notable properties:
 - **The session is one infinite timeline.** `UserHit.clock_tick` is absolute. Loop *n*
-  is `[n·L − MISS_MARGIN, (n+1)·L − MISS_MARGIN)` (see `score::get_hits_from_nth_loop`),
-  so early hits on beat 0 count toward the next loop.
+  covers `[n·L − miss, (n+1)·L − miss)`, so early hits on beat 0 count toward the next loop.
 - **Changing BPM mid-session** changes clock speed but not tick positions, so past hits
-  stay aligned to the grid. That works because everything is in ticks.
+  stay aligned to the grid.
 - **Changing loop length** (switching loops) reinterprets every past `clock_tick` against
   the new length.
 - **Nothing about a session is persisted** except per-loop
-  `{system_time_ms, score, bpm}` files in `./log/`, which have no loop id.
+  `{system_time_ms, loop_name, score, extras, bpm}` files in `./log/` (see Pitch 02).
 
 ## Time domains & latency
 
-There are several clocks in play:
-
 | Domain | Source | Used for |
 |---|---|---|
-| Kira clock ticks | `audio.clock.time()` (ticks + fraction) | Playback, `UserHit.clock_tick`, playhead |
-| Frame time | macroquad `next_frame` | When input is *observed* (hits are stamped with the clock tick at observation time) |
-| MIDI timestamp | midir `stamp` (µs, backend-specific) | Captured, **unused** |
+| Raw Kira clock ticks | `audio.clock.time()` | Scheduling only. Advances in audio-buffer steps (~23ms measured on macOS) |
+| Estimated clock ticks | `timebase::ClockEstimator::tick_at(instant)` | Placing hits and the playhead. About 1.5ms jitter measured |
+| Heard ticks | estimated − `ms_to_ticks(output_latency_ms)` | `UserHit.clock_tick`, playhead, scoring, loop completion |
+| Hit instants | `Instant::now()` in the midir callback (MIDI), or mid-frame (keyboard) | Input to the estimator |
 | Wall clock | `web_time::SystemTime` | Metric file names |
-| Output latency | DAC / Bluetooth / OS buffer | Unmodeled except via the user-tuned `audio_latency_seconds` |
 
-How latency is applied today:
-- Config `audio_latency_seconds` (edited with `[` `]` or the right panel ±0.1s, persisted
-  via confy).
-- `UIState::get_audio_latency_in_beats` = `seconds × bpm/60`. That's **quarter notes**,
-  but the grid is in 8th-note ticks, so the shift is half the intended size.
-- The UI **adds** that offset to both the user-hit positions and the playhead. It also
-  adds it to hits when coloring the target notes on the grid.
-- `game::process_system_events` (Gold Mode and logged score) **does not** apply latency,
-  so the grid colors and Gold Mode can disagree.
-- `Audio::track_for_calibration` (`=` key) averages each tap's distance to the nearest
-  integer *tick* and returns that number, which is then saved **as seconds**. It's also
-  positive when you're late, while the UI *adds* the offset (making late look later).
+**ClockEstimator.** Each frame it observes `(now, raw tick)`. It extrapolates from an
+anchor at the known tempo, and re-anchors whenever the raw clock is *ahead* of the
+prediction (the clock just stepped). Every 0.5s it pulls the estimate back by the
+closest approach seen, if the raw clock never caught up (the audio clock running slightly
+slow). Large discrepancies (over 100ms, e.g. a reset) re-sync immediately. Any constant
+offset (such as Kira rendering one buffer ahead) is absorbed by latency calibration.
 
-Until this is cleaned up, the safest mental model is that `audio_latency_seconds` is an
-opaque "visual nudge" the user tunes by eye. See `pitches/01-trustworthy-timing.md`.
+**Latency.** `output_latency_ms` is the time from a sample's scheduled clock time until
+the player hears it. Calibration (`=`) records each tap's raw offset to the nearest
+quarter note in ms and uses the median of the last 8 taps. Pre-v0.0.18 configs stored
+`audio_latency_seconds`. Because of the old unit bug, that shifted hits *later* by
+`seconds/2`, so it is migrated to `output_latency_ms = −seconds × 500`.
 
 ## Scoring
 
 ```mermaid
 flowchart TD
-  A[user hits in loop n] --> B[group by instrument<br/>beat = clock_tick mod L]
-  B --> C{for each desired note d}
-  C -->|d > current beat| U[Unknown]
-  C --> D[first user hit h with abs h-d ≤ MISS_MARGIN<br/>incl. wrap-around to d+L when d = 0]
-  D -->|none| M[Miss]
-  D -->|abs ≤ CORRECT_MARGIN| OK[Correct]
-  D -->|h < d| E[Early]
-  D -->|h > d| L[Late]
-  OK & E & L & M --> S["score = (correct + 0.5 × early/late) / #desired"]
+  A["hits in loop n<br/>(loop_index_for_tick, lead = miss)"] --> B[per instrument: all hit×note pairs<br/>with abs offset ≤ miss]
+  B --> C[sort by abs offset, greedily match<br/>each hit and note at most once]
+  C --> D{per note}
+  D -->|matched, ≤ correct| OK[Correct]
+  D -->|matched, early| E[Early]
+  D -->|matched, late| L[Late]
+  D -->|unmatched, window passed| M[Miss]
+  D -->|unmatched, not yet heard| U[Unknown]
+  C --> X[unmatched hits = extras]
+  OK & E & L & M & X --> S["score = (correct + 0.5·(early+late)) / (notes + extras)<br/>ace = all correct and 0 extras"]
 ```
 
-Properties worth knowing:
-- Extra hits and wrong-drum hits don't lower the score.
-- "First matching hit" (not "closest") is used per note, and one hit can satisfy two
-  nearby notes.
-- The windows are in ticks: CORRECT ±0.151 and MISS ±0.3. At 120 BPM one tick is
-  250ms, so CORRECT ≈ ±38ms and MISS ≈ ±75ms.
-- The grid recomputes all of this **every frame** from the whole `user_hits` history,
-  filtered to the current loop.
+- Windows come from `Strictness`, in ms: Relaxed ±50/±100, **Standard ±35/±75 (default)**,
+  Tight ±20/±50, or tempo-relative (0.151/0.3 ticks, the old behavior). Miss is capped
+  at 0.5 ticks.
+- The grid, the Gold Mode panel, and loop completion all call `judge_loop`, so they agree.
+- The grid shows hits from the last 4 loops, fading with age and colored by their
+  matched note. Extras are dark gray.
 
 ## Audio scheduling
 

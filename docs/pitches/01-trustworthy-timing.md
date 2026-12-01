@@ -1,5 +1,11 @@
 # Pitch 01: Trustworthy Timing
 
+> **Status (2026-11-30):** A, B, D, E and the unit-test parts of F have shipped. Still open:
+> the guided calibration *modal* (C. Today `=` taps with the metronome and the median of 8
+> taps is used, with ±1/±10ms nudges), and the virtual-MIDI "robot drummer" harness (F).
+> One deviation from the spec: user hits store only the corrected tick, not `raw_tick`.
+> Add `raw_tick` when the journal (02) needs it.
+
 ## Pitch
 
 > **If you play it perfectly, Drum Break says "perfect." If it says you're 12ms late,

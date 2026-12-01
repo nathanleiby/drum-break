@@ -39,49 +39,60 @@ Ubuntu (with `libasound2-dev`). Keep `just lint` clean.
 
 Single-threaded macroquad game loop (`src/main.rs`). Each frame does the following:
 
-1. **Collect input as `Events`.** Sources are `KeyboardInputHandler`, `MidiInputHandler`
-   (midir writes from its own thread into an `Arc<Mutex<HashMap>>`), and UI clicks
-   buffered by `ui::UI`.
-2. **`game::process_system_events`.** Drains the `mpsc` channel from `Audio`
-   (`TxMsg::StartingLoop`), scores the loop that just finished, writes
-   `log/user_metric-*.json`, and updates Gold Mode.
-3. **`game::process_user_events`.** A big `match` that mutates `GameState` and `Audio`.
-4. **`audio.schedule(&voices)`.** Schedules the next `TICK_SCHEDULE_AHEAD` ticks of
+1. **`audio.update_clock_estimate()`.** Feeds the raw Kira clock to `timebase::ClockEstimator`,
+   which smooths the buffer-stepped clock so any `Instant` can be mapped to a tick.
+2. **Collect input as `Events`.** Sources are `KeyboardInputHandler`, `MidiInputHandler`
+   (midir's thread pushes timestamped note-ons into an `Arc<Mutex<Vec>>`), and UI clicks
+   buffered by `ui::UI`. `Events::UserHit` carries the `Instant` the hit happened.
+3. **`game::update_windows` + `game::process_loop_completion`.** Derives tick windows
+   from the `Strictness` (ms) at the current BPM. Once all hits for a loop are in, it
+   judges that loop, writes `log/user_metric-*.json`, and updates Gold Mode.
+4. **`game::process_user_events`.** A big `match` that mutates `GameState` and `Audio`.
+5. **`audio.schedule(&voices)`.** Schedules the next `TICK_SCHEDULE_AHEAD` ticks of
    samples on the Kira clock.
-5. **`game::compute_ui_state` → `ui.render`.** egui immediate-mode UI in `egui_ui.rs`.
-   This includes the beat grid, which recomputes per-note accuracy every frame.
+6. **`game::compute_ui_state` → `ui.render`.** egui immediate-mode UI in `egui_ui.rs`.
+   It judges the last few loops each frame, using only recent hits.
 
-`Audio` owns both the Kira clock (the master timeline) **and** `user_hits`, so recorded
+`Audio` owns the Kira clock (the master timeline) **and** `user_hits`, so recorded
 hits and playback share one time base.
 
-## Gotchas (read before changing timing/scoring code)
+## Timing model (read before changing timing/scoring code)
 
 - **A "beat" is an 8th note.** The Kira clock runs at `bpm * TICKS_PER_QUARTER_NOTE (2)`
-  ticks/min. Loop JSON, `Voices`, grid columns, `UserHit::clock_tick`, and
-  `CORRECT_MARGIN`/`MISS_MARGIN` are all in ticks. A 16-"beat" loop is 2 bars of 4/4.
-  Issue #19 tracks re-basing this.
-- **Timing windows are tempo-relative** (in ticks, not ms). ±0.151 ticks is about ±76ms
-  at 60 BPM and about ±25ms at 180 BPM.
-- **Hits are timestamped at frame time**, not MIDI time (`processing_delay` is always 0),
-  which adds 0–16ms of jitter (issue #23).
-- **Latency units are inconsistent.** `audio_latency_seconds` is converted with `bpm/60`
-  (quarter notes) in the UI, while calibration (`=` key) returns ticks. See
-  ARCHITECTURE.md → "Time domains & latency". Don't "fix" one side alone: saved user
-  configs depend on current behavior.
-- **Scoring ignores extra hits.** It is desired-note-centric (`score::compute_loop_performance_for_voice`).
-  The loop summary used for Gold Mode and metrics doesn't apply latency, but the grid does.
-- **Loop JSON supports only 6 voices** (`closed_hihat, snare, kick, open_hihat, ride, crash`,
-  via `VoicesFromJSON`). Toms and pedal hi-hat exist in-app but can't be saved or loaded.
+  ticks/min (`timebase.rs`). Loop JSON, `Voices`, grid columns, and `UserHit::clock_tick`
+  are all in ticks. A 16-"beat" loop is 2 bars of 4/4. Issue #19 tracks re-basing this.
+- **Hits are stored in heard time.** `Audio::track_user_hit` computes
+  `estimator.tick_at(hit_instant) − ms_to_ticks(output_latency_ms)`. The playhead
+  (`heard_clock_tick`) uses the same domain. Nothing downstream should apply latency again.
+- **`output_latency_ms`** (confy `AppConfig`) is the delay from scheduled sample to the
+  player hearing it. Calibrate with `=` (tap along with the metronome; median of the last 8
+  taps against the nearest quarter note), or nudge with `[` / `]`. Legacy
+  `audio_latency_seconds` configs are migrated exactly (`config.rs`).
+- **One scoring path: `score::judge_loop`.** Matching is one-to-one per instrument,
+  closest pair first. Unmatched hits are *extras* and lower the score:
+  `(correct + 0.5·close) / (notes + extras)`. Gold Mode needs `is_ace()`.
+- **Loop membership:** a hit up to `windows.miss` before a downbeat belongs to the next
+  loop (`score::loop_index_for_tick`). Loop *n* is judged once heard time passes
+  `(n+1)·L − miss`.
+- **Windows are in ms** via `score::Strictness` (Relaxed/Standard/Tight, or the legacy
+  tempo-relative one), converted to ticks every frame. Miss is capped at half an 8th note.
+
+## Other gotchas
+
+- **Loop JSON** (`VoicesFromJSON`) supports all 10 instruments, and every field is optional:
+  `closed_hihat, snare, kick, open_hihat, ride, crash, tom1, tom2, tom3, pedal_hihat`.
+  Positions are still on whatever tick grid you write (the editor only toggles whole 8ths).
 - **Loops are compiled into the binary** (`include_dir!("./assets/loops")`). Adding a loop
-  means adding a JSON file and rebuilding. `SaveLoop` (key `x`) is intentionally disabled.
-- **`GameState.correct_margin`/`miss_margin` are editable in Dev Tools but unused.**
-  Scoring reads the constants.
+  means adding a JSON file and rebuilding. A malformed file is skipped with an error log.
+  `SaveLoop` (key `x`) is intentionally disabled.
 - **The `egui_macroquad/` and `egui_miniquad/` workspace crates are vendored forks**,
   pinned to `miniquad =0.4.5`, to make egui 0.28 work with macroquad 0.4. Avoid editing
   them unless you're working on the UI integration.
-- **MIDI device mapping is hard-coded** by port-name substring in
-  `midi_input_handler.rs` (MPK Mini, TD-17, TD-27, Alesis Nitro). Unknown devices fall back
-  to TD-27. Only the first MIDI port is used.
+- **MIDI device mapping** lives in `midi_input_handler.rs` as `DeviceMapping` consts
+  (Roland TD/GM, Alesis Nitro, MPK Mini). The app prefers the first port with a known
+  name, and unknown devices use the Roland/GM map.
+- **`Audio::new` needs an audio device**, so `Audio` isn't unit-testable. Keep timing
+  logic in pure functions (`timebase.rs`, `score.rs`) and test it there.
 - **`github_pages/` is generated output** (a copy of `assets/` plus the wasm). Don't
   hand-edit it.
 - `migrate_loops*.py` are one-off historical migrations of the loop JSON format.
@@ -90,7 +101,7 @@ hits and playback share one time base.
 
 `1`-`0` hit an instrument (Crash, Ride, OpenHH, ClosedHH, Tom1-3, Snare, Kick, PedalHH) ·
 `Space` play/pause · `↑/↓` BPM ±1 (hold `←/→` to repeat) · `m` metronome · `r` reset hits ·
-`=` calibration tap · `[` / `]` latency ∓1ms (Shift: ×100) · `a` dev tools · `z` FPS ·
+`=` calibration tap · `[` / `]` latency ∓1ms (Shift: 10ms) · `a` dev tools · `z` FPS ·
 `/` help · `q` quit. A cvars console (backtick) is wired up but only has a placeholder var.
 
 ## Conventions
