@@ -1,0 +1,62 @@
+name: Release
+
+# Ships a macOS prerelease whenever VERSION changes on main (#6).
+# Same artifacts as ./release.sh: x86 + arm binaries and assets/, zipped.
+# Does nothing if a release for that version already exists.
+
+on:
+  push:
+    branches: ["main"]
+    paths: ["VERSION"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read version
+        id: version
+        run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+      - name: Check for an existing release
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.version.outputs.version }}" > /dev/null 2>&1; then
+            echo "Release ${{ steps.version.outputs.version }} already exists; skipping."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install rust
+        if: steps.exists.outputs.exists == 'false'
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        if: steps.exists.outputs.exists == 'false'
+      - name: Build
+        if: steps.exists.outputs.exists == 'false'
+        run: |
+          mkdir -p release
+          cargo build --release --target x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+          cp target/x86_64-apple-darwin/release/drum-break release/drum-break-x86
+          cp target/aarch64-apple-darwin/release/drum-break release/drum-break-aarch64
+          chmod 700 release/drum-break-*
+          cp -r assets/ release/assets/
+          zip -r "release-${{ steps.version.outputs.version }}.zip" release
+      - name: Create prerelease
+        if: steps.exists.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          gh release create "$v" "release-$v.zip" --prerelease --notes "$v" --target "${{ github.sha }}"

@@ -244,7 +244,8 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
         ("q", "Quit"),
     ];
 
-    egui::Window::new("Help").show(ctx, |ui| {
+    let title = format!("Help (Drum Break {})", include_str!("../VERSION").trim());
+    egui::Window::new(title).show(ctx, |ui| {
         egui::Grid::new("help_grid")
             .num_columns(2)
             .striped(true)

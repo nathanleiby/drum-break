@@ -29,6 +29,7 @@ cargo run          # run natively (needs a MIDI device for drums; keyboard 1-0 a
 ./dev.sh           # cargo run on every file change (needs `entr`)
 ./dev-wasm.sh      # WASM build served on :4001 (needs wasm-bindgen-cli, gsed, basic-http-server)
 ./release.sh       # macOS x86+arm release zip -> GitHub prerelease (reads VERSION)
+                   # (CI does the same when VERSION changes on main: .github/workflows/release.yml)
 ./release-wasm.sh  # rebuilds github_pages/ (commit it; Pages deploys on push)
 ```
 
@@ -100,7 +101,7 @@ hits and playback share one time base.
 ## Keyboard shortcuts (`keyboard_input_handler.rs`)
 
 `1`-`0` hit an instrument (Crash, Ride, OpenHH, ClosedHH, Tom1-3, Snare, Kick, PedalHH) ·
-`Space` play/pause · `↑/↓` BPM ±1 (hold `←/→` to repeat) · `m` metronome · `r` reset hits ·
+`Space` play/pause · `s` stop (rewind + clear hits) · `↑/↓` BPM ±1 (hold `←/→` to repeat) · `m` metronome · `r` reset hits ·
 `=` calibration tap · `[` / `]` latency ∓1ms (Shift: 10ms) · `a` dev tools · `z` FPS ·
 `/` help · `q` quit. A cvars console (backtick) is wired up but only has a placeholder var.
 
@@ -112,3 +113,8 @@ hits and playback share one time base.
 - New user actions should be new `Events` variants handled in `game::process_user_events`.
   Input handlers and UI should only emit events, never mutate state.
 - Persisted config goes through `confy` (`config.rs`). Saving silently no-ops on web.
+  Mutate `gs.config` and set `gs.config_dirty`; the main loop saves at most once a
+  second and on quit. The last loop, BPM, metronome and volumes are restored at launch.
+- **Audio scheduling:** `Audio::schedule` books sounds `TICK_SCHEDULE_AHEAD` ticks ahead
+  and keeps their handles. Call `audio.reschedule()` after changing anything that affects
+  what should play (voices, loop, metronome, volumes) so future sounds are re-booked.
