@@ -623,6 +623,7 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     let current = ui_state.judge(ui_state.current_loop);
     draw_note_successes(
         &current,
+        &ui_state.windows,
         to_screen,
         &mut shapes,
         width_scale,
@@ -828,6 +829,9 @@ fn draw_horizontal_lines(
     }
 }
 
+/// Gap around a cell's contents, as a fraction of the cell size.
+const CELL_PADDING: f32 = 0.02;
+
 /// The cell for column `beat`. A note at tick `beat` is centred in it (see `grid_x`), on
 /// that beat's grid line.
 fn rect_for_col_row(
@@ -839,7 +843,7 @@ fn rect_for_col_row(
 ) -> egui::Rect {
     let base_pos = pos2(beat as f32 * width_scale, row as f32 * height_scale);
 
-    let percent_padding = 0.02;
+    let percent_padding = CELL_PADDING;
     to_screen.transform_rect(egui::Rect {
         min: base_pos
             + egui::Vec2::new(
@@ -962,8 +966,13 @@ fn draw_user_hit(
     ));
 }
 
+/// Each note is drawn as its timing window, centred on its beat: the full width is the
+/// miss window (a hit inside it counts as Early/Late) and the solid inner band is the
+/// Correct window. Both are in ticks, so notes get narrower at slower tempos or stricter
+/// settings.
 fn draw_note_successes(
     result: &LoopResult,
+    windows: &TimingWindows,
     to_screen: RectTransform,
     shapes: &mut Vec<Shape>,
     width_scale: f32,
@@ -977,29 +986,26 @@ fn draw_note_successes(
         else {
             continue;
         };
-        shapes.push(note_success_shape(
-            note.beat,
-            row,
-            note.accuracy,
-            to_screen,
-            width_scale,
-            height_scale,
+        let color = accuracy_color(note.accuracy, DARKBLUE);
+        let cell = rect_for_col_row(note.beat, row, to_screen, width_scale, height_scale);
+        let tick_width = cell.width() / (1. - 2. * CELL_PADDING);
+        let band = |half_width_ticks: f64| {
+            egui::Rect::from_center_size(
+                cell.center(),
+                egui::Vec2::new(
+                    (2. * half_width_ticks as f32 * tick_width).min(cell.width()),
+                    cell.height(),
+                ),
+            )
+        };
+        let rounding = egui::CornerRadius::default().at_least(5);
+        shapes.push(Shape::rect_filled(
+            band(windows.miss),
+            rounding,
+            color.gamma_multiply(0.45),
         ));
+        shapes.push(Shape::rect_filled(band(windows.correct), rounding, color));
     }
-}
-
-fn note_success_shape(
-    beats_offset: f64,
-    row: usize,
-    acc: Accuracy,
-    to_screen: RectTransform,
-    width_scale: f32,
-    height_scale: f32,
-) -> Shape {
-    let rect = rect_for_col_row(beats_offset, row, to_screen, width_scale, height_scale);
-
-    let color = accuracy_color(acc, DARKBLUE);
-    egui::Shape::rect_filled(rect, egui::CornerRadius::default().at_least(5), color)
 }
 
 fn gold_mode(ui: &mut egui::Ui, ui_state: &UIState) {
