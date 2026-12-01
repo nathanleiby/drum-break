@@ -38,8 +38,11 @@ impl Voice {
     }
 }
 
-/// VoicesOld represents the notes to be played on each instrument.
-#[derive(Serialize, Deserialize, Debug, Clone)]
+/// The on-disk (loop JSON) representation of the notes for each instrument, in ticks.
+///
+/// Every field is optional in the file, so loops only need to list the instruments they use.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)]
 pub struct VoicesFromJSON {
     closed_hihat: Vec<f64>,
     snare: Vec<f64>,
@@ -47,18 +50,15 @@ pub struct VoicesFromJSON {
     open_hihat: Vec<f64>,
     ride: Vec<f64>,
     crash: Vec<f64>,
+    tom1: Vec<f64>,
+    tom2: Vec<f64>,
+    tom3: Vec<f64>,
+    pedal_hihat: Vec<f64>,
 }
 
 impl VoicesFromJSON {
     fn new() -> Self {
-        Self {
-            closed_hihat: vec![],
-            snare: vec![],
-            kick: vec![],
-            open_hihat: vec![],
-            ride: vec![],
-            crash: vec![],
-        }
+        Self::default()
     }
 
     pub fn new_mock() -> Self {
@@ -93,10 +93,10 @@ impl Voices {
                 Instrument::OpenHihat => vo.open_hihat.clone(),
                 Instrument::Ride => vo.ride.clone(),
                 Instrument::Crash => vo.crash.clone(),
-                Instrument::Tom1 => vec![],
-                Instrument::Tom2 => vec![],
-                Instrument::Tom3 => vec![],
-                Instrument::PedalHiHat => vec![],
+                Instrument::Tom1 => vo.tom1.clone(),
+                Instrument::Tom2 => vo.tom2.clone(),
+                Instrument::Tom3 => vo.tom3.clone(),
+                Instrument::PedalHiHat => vo.pedal_hihat.clone(),
             };
             data.push(Voice {
                 instrument: *ins,
@@ -185,5 +185,31 @@ mod tests {
         assert_eq!(voices.get_instrument_beats(&Instrument::Kick).len(), 8);
         assert_eq!(voices.get_instrument_beats(&Instrument::OpenHihat).len(), 4);
         assert_eq!(voices.get_instrument_beats(&Instrument::Ride).len(), 0);
+    }
+
+    #[test]
+    fn it_loads_all_instruments_and_tolerates_missing_ones() {
+        let json = r#"{"bpm": 90, "length_in_beats": 8, "voices": {
+            "kick": [0.0], "tom1": [6.0], "tom3": [7.0, 7.5], "pedal_hihat": [1.0, 3.0]
+        }}"#;
+        let loop_data: Loop = serde_json::from_str(json).unwrap();
+        let voices = Voices::new_from_voices_old_model(&loop_data.voices);
+        assert_eq!(voices.get_instrument_beats(&Instrument::Kick), &vec![0.0]);
+        assert_eq!(voices.get_instrument_beats(&Instrument::Tom1), &vec![6.0]);
+        assert_eq!(voices.get_instrument_beats(&Instrument::Tom3).len(), 2);
+        assert_eq!(
+            voices.get_instrument_beats(&Instrument::PedalHiHat).len(),
+            2
+        );
+        assert!(voices.get_instrument_beats(&Instrument::Snare).is_empty());
+    }
+
+    #[test]
+    fn all_builtin_loops_parse() {
+        for entry in std::fs::read_dir("assets/loops").unwrap() {
+            let path = entry.unwrap().path();
+            Loop::new_from_file(path.to_str().unwrap())
+                .unwrap_or_else(|e| panic!("{path:?} failed to parse: {e}"));
+        }
     }
 }

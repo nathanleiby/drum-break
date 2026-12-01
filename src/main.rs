@@ -167,7 +167,14 @@ async fn read_loops() -> Result<Vec<(String, Loop)>, Box<dyn Error>> {
     // for each file name, load the file into Voices
     let mut loops = Vec::<(String, Loop)>::new();
     for (p, ld) in loopdata {
-        let v: Loop = serde_json::from_slice(ld)?;
+        // A broken loop file shouldn't stop the app from launching.
+        let v: Loop = match serde_json::from_slice(ld) {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!("skipping loop {:?}: {}", p, e);
+                continue;
+            }
+        };
 
         // get the name without the '.json'
         let n = p
