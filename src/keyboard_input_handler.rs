@@ -63,18 +63,18 @@ impl KeyboardInputHandler {
                 continue;
             }
 
-            // `[` / `]` nudge latency by 1ms; hold Shift for 10ms steps.
-            let latency_step_ms = if modifiers.shift { 10. } else { 1. };
+            // `[` / `]` nudge the hit offset by 1ms; hold Shift for 10ms steps.
+            let offset_step_ms = if modifiers.shift { 10. } else { 1. };
 
             let e = match key {
                 Key::Space => Events::Pause,
                 Key::S => Events::Stop,
                 Key::Equals => Events::TrackForCalibration,
-                Key::OpenBracket => Events::SetAudioLatency {
-                    delta_ms: -latency_step_ms,
+                Key::OpenBracket => Events::AdjustHitOffset {
+                    delta_ms: -offset_step_ms,
                 },
-                Key::CloseBracket => Events::SetAudioLatency {
-                    delta_ms: latency_step_ms,
+                Key::CloseBracket => Events::AdjustHitOffset {
+                    delta_ms: offset_step_ms,
                 },
                 Key::ArrowUp => Events::ChangeBPM { delta: 1. },
                 Key::ArrowDown => Events::ChangeBPM { delta: -1. },

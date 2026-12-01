@@ -36,11 +36,12 @@ pub struct UIState {
     volume_groove: f64,
 
     // audio
-    current_loop: i64, // nth loop (in heard time)
-    current_beat: f32,
+    current_loop: i64,  // nth loop (in hit time)
+    current_beat: f32,  // position in the loop (in hit time), for judging
+    playhead_tick: f64, // clock position (what's being heard), for the playhead
     beats_per_loop: usize,
 
-    output_latency_ms: f64,
+    hit_offset_ms: f64,
 
     user_hits: Vec<UserHit>,
     desired_hits: Voices,
@@ -74,6 +75,7 @@ impl Default for UIState {
 
             current_loop: 2,
             current_beat: 2.3,
+            playhead_tick: 2.3,
 
             beats_per_loop: 16,
             bpm: 120.,
@@ -83,7 +85,7 @@ impl Default for UIState {
             volume_metronome: 1.,
             volume_groove: 1.,
 
-            output_latency_ms: 0.,
+            hit_offset_ms: 0.,
 
             user_hits: vec![],
             desired_hits: Voices::new(),
@@ -123,6 +125,10 @@ impl UIState {
         self.current_beat = beat as f32;
     }
 
+    pub fn set_playhead_tick(&mut self, tick: f64) {
+        self.playhead_tick = tick;
+    }
+
     pub fn set_current_loop(&mut self, val: i64) {
         self.current_loop = val;
     }
@@ -135,8 +141,8 @@ impl UIState {
         self.beats_per_loop = value;
     }
 
-    pub fn set_output_latency_ms(&mut self, val: f64) {
-        self.output_latency_ms = val;
+    pub fn set_hit_offset_ms(&mut self, val: f64) {
+        self.hit_offset_ms = val;
     }
 
     pub fn set_user_hits(&mut self, hits: &[UserHit]) {
@@ -239,7 +245,7 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
             "=",
             "Calibration tap (tap along with the metronome ~8 times)",
         ),
-        ("[ / ]", "Latency -1ms / +1ms (Shift: 10ms)"),
+        ("[ / ]", "Hit offset -1ms / +1ms (Shift: 10ms)"),
         ("a", "Show dev tools"),
         ("z", "Show FPS"),
         ("/", "Show / hide this help"),
@@ -432,21 +438,21 @@ fn draw_right_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Even
             });
 
             ui.group(|ui| {
-                ui.add(egui::Label::new("Latency"))
-                    .on_hover_text("Tap '=' along with the metronome to calibrate. '[' / ']' nudge by 1ms (Shift: 10ms).");
-                ui.label(format!("{:.0} ms", ui_state.output_latency_ms));
+                ui.add(egui::Label::new("Hit offset"))
+                    .on_hover_text("How late your hits register (audio + MIDI latency). Only affects scoring. Tap '=' along with the metronome to calibrate. '[' / ']' nudge by 1ms (Shift: 10ms).");
+                ui.label(format!("{:.0} ms", ui_state.hit_offset_ms));
                 ui.horizontal(|ui| {
                     if ui.button("-10").clicked() {
-                        events.push(Events::SetAudioLatency { delta_ms: -10. });
+                        events.push(Events::AdjustHitOffset { delta_ms: -10. });
                     }
                     if ui.button("-1").clicked() {
-                        events.push(Events::SetAudioLatency { delta_ms: -1. });
+                        events.push(Events::AdjustHitOffset { delta_ms: -1. });
                     }
                     if ui.button("+1").clicked() {
-                        events.push(Events::SetAudioLatency { delta_ms: 1. });
+                        events.push(Events::AdjustHitOffset { delta_ms: 1. });
                     }
                     if ui.button("+10").clicked() {
-                        events.push(Events::SetAudioLatency { delta_ms: 10. });
+                        events.push(Events::AdjustHitOffset { delta_ms: 10. });
                     }
                 });
             });
@@ -621,7 +627,9 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     );
 
     draw_current_beat(
-        ui_state.current_beat,
+        ui_state
+            .playhead_tick
+            .rem_euclid(ui_state.beats_per_loop as f64) as f32,
         to_screen,
         ui,
         &mut shapes,

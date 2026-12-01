@@ -5,10 +5,12 @@ use crate::score::Strictness;
 /// Persisted user settings (via confy; saving silently no-ops on web).
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
-    /// Time from a sample's scheduled clock time until the player hears it (plus any
-    /// MIDI input delay). Hits are shifted *earlier* by this much when recorded.
-    #[serde(default)]
-    pub output_latency_ms: f64,
+    /// How late the player's hits are recorded relative to the scheduled sound they play
+    /// along with (output latency + MIDI input delay + playing habits), as measured by
+    /// calibration. Hits are shifted *earlier* by this much when recorded. It only
+    /// affects scoring, not the playhead. Was called `output_latency_ms`.
+    #[serde(default, alias = "output_latency_ms")]
+    pub hit_offset_ms: f64,
 
     /// Timing window strictness for scoring.
     #[serde(default)]
@@ -33,7 +35,7 @@ pub struct AppConfig {
     #[serde(default = "full_volume")]
     pub metronome_volume: f64,
 
-    /// Legacy (<= v0.0.17) setting. Only read, to migrate into `output_latency_ms`.
+    /// Legacy (<= v0.0.17) setting. Only read, to migrate into `hit_offset_ms`.
     #[serde(default, skip_serializing)]
     audio_latency_seconds: Option<f64>,
 }
@@ -45,7 +47,7 @@ fn full_volume() -> f64 {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            output_latency_ms: 0.,
+            hit_offset_ms: 0.,
             strictness: Strictness::default(),
             last_loop: None,
             last_bpm: None,
@@ -74,15 +76,15 @@ impl AppConfig {
     /// The legacy value was *added* to hit positions after converting seconds with
     /// `bpm/60` (quarter notes) and treating the result as 8th-note ticks. That works out
     /// to shifting hits *later* by `seconds / 2`. The new model shifts hits *earlier* by
-    /// `output_latency_ms`, so the equivalent is `-seconds * 500`.
+    /// `hit_offset_ms`, so the equivalent is `-seconds * 500`.
     fn migrated(mut self) -> Self {
         if let Some(legacy_s) = self.audio_latency_seconds.take() {
-            if self.output_latency_ms == 0. {
-                self.output_latency_ms = -legacy_s * 500.;
+            if self.hit_offset_ms == 0. {
+                self.hit_offset_ms = -legacy_s * 500.;
                 log::info!(
-                    "migrated legacy audio_latency_seconds={} to output_latency_ms={}",
+                    "migrated legacy audio_latency_seconds={} to hit_offset_ms={}",
                     legacy_s,
-                    self.output_latency_ms
+                    self.hit_offset_ms
                 );
             }
         }
@@ -104,15 +106,18 @@ mod tests {
     #[test]
     fn it_migrates_legacy_latency() {
         let legacy: AppConfig = serde_json::from_str(r#"{"audio_latency_seconds": 0.1}"#).unwrap();
-        assert_eq!(legacy.migrated().output_latency_ms, -50.);
+        assert_eq!(legacy.migrated().hit_offset_ms, -50.);
 
-        let current: AppConfig = serde_json::from_str(r#"{"output_latency_ms": 42.0}"#).unwrap();
-        assert_eq!(current.migrated().output_latency_ms, 42.);
+        let current: AppConfig = serde_json::from_str(r#"{"hit_offset_ms": 42.0}"#).unwrap();
+        assert_eq!(current.migrated().hit_offset_ms, 42.);
+
+        let renamed: AppConfig = serde_json::from_str(r#"{"output_latency_ms": 42.0}"#).unwrap();
+        assert_eq!(renamed.migrated().hit_offset_ms, 42.);
     }
 
     #[test]
     fn it_defaults_missing_fields() {
-        let old: AppConfig = serde_json::from_str(r#"{"output_latency_ms": 42.0}"#).unwrap();
+        let old: AppConfig = serde_json::from_str(r#"{"hit_offset_ms": 42.0}"#).unwrap();
         assert_eq!(old.master_volume, 1.);
         assert_eq!(old.metronome_volume, 1.);
         assert_eq!(old.last_loop, None);

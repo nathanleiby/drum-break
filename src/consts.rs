@@ -36,7 +36,7 @@ pub const ALL_INSTRUMENTS: [Instrument; 10] = [
 #[derive(Debug, Clone)]
 pub struct UserHit {
     pub instrument: Instrument,
-    /// Absolute position in clock ticks, in *heard* time (corrected for output latency).
+    /// Absolute position in clock ticks, in *hit* time (corrected for `hit_offset_ms`).
     pub clock_tick: f64,
 }
 

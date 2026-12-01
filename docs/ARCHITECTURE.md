@@ -11,7 +11,7 @@ the outdated "System Design" section that used to be in DEVELOPMENT.md._
 | UI | egui 0.38 + `egui_plot` | Via `eframe::egui` |
 | Audio + master clock | [kira 0.9](https://tesselode.github.io/kira/) | Samples are scheduled on a Kira `Clock`; the clock is the app's source of truth for time |
 | MIDI in | [midir 0.11](https://github.com/Boddlnagg/midir) | Callback thread writes into `Arc<Mutex<HashMap>>` |
-| Config | `confy` | Persists `output_latency_ms` and `strictness` |
+| Config | `confy` | Persists `hit_offset_ms`, `strictness`, last loop/BPM, volumes |
 | Content | `include_dir!` of `assets/loops/*.json` and `assets/sounds/*.wav` | Loops and samples are compiled into the binary |
 | Web | `wasm-bindgen --target web` + `web/index.html` (`build-wasm.sh`) | eframe `WebRunner`, started from a click so audio may play. Output committed to `github_pages/` |
 
@@ -112,7 +112,7 @@ classDiagram
   }
   class UserHit {
     instrument: Instrument
-    clock_tick: f64  // absolute, HEARD time (latency-corrected)
+    clock_tick: f64  // absolute, HIT time (hit_offset-corrected)
   }
   class GameState {
     voices, loops, selected_loop_idx
@@ -123,7 +123,7 @@ classDiagram
   class Audio {
     clock, clock_estimator, bpm, beats_per_loop
     user_hits: Vec~UserHit~  // sorted by clock_tick
-    output_latency_ms
+    hit_offset_ms
   }
   class LoopResult {
     notes: Vec~NoteResult~  // accuracy + offset per desired note
@@ -153,8 +153,8 @@ Notable properties:
 | Domain | Source | Used for |
 |---|---|---|
 | Raw Kira clock ticks | `audio.clock.time()` | Scheduling only. Advances in audio-buffer steps (~23ms measured on macOS) |
-| Estimated clock ticks | `timebase::ClockEstimator::tick_at(instant)` | Placing hits and the playhead. About 1.5ms jitter measured |
-| Heard ticks | estimated − `ms_to_ticks(output_latency_ms)` | `UserHit.clock_tick`, playhead, scoring, loop completion |
+| Estimated clock ticks | `timebase::ClockEstimator::tick_at(instant)` | The playhead (`Audio::playhead_tick`), and placing hits. About 1.5ms jitter measured |
+| Hit ticks | estimated − `ms_to_ticks(hit_offset_ms)` | `UserHit.clock_tick`, scoring, loop completion (`Audio::hit_clock_tick`) |
 | Hit instants | `Instant::now()` in the midir callback (MIDI), or mid-frame (keyboard) | Input to the estimator |
 | Wall clock | `web_time::SystemTime` | Metric file names |
 
@@ -163,13 +163,18 @@ anchor at the known tempo, and re-anchors whenever the raw clock is *ahead* of t
 prediction (the clock just stepped). Every 0.5s it pulls the estimate back by the
 closest approach seen, if the raw clock never caught up (the audio clock running slightly
 slow). Large discrepancies (over 100ms, e.g. a reset) re-sync immediately. Any constant
-offset (such as Kira rendering one buffer ahead) is absorbed by latency calibration.
+offset (such as Kira rendering one buffer ahead) is absorbed by hit-offset calibration.
 
-**Latency.** `output_latency_ms` is the time from a sample's scheduled clock time until
-the player hears it. Calibration (`=`) records each tap's raw offset to the nearest
-quarter note in ms and uses the median of the last 8 taps. Pre-v0.0.18 configs stored
+**Latency.** Scheduled sounds play as the clock reaches them, so the playhead uses the
+estimated clock directly. Output latency (a few ms) isn't modelled. `hit_offset_ms` is
+how late the player's hits register relative to the sound they play along with (output
+latency + MIDI input delay + playing habits). It shifts hits earlier when recorded and
+only affects scoring. Calibration (`=`) records each tap's raw offset to the nearest
+quarter note in ms and uses the median of the last 8 taps. The setting used to be called
+`output_latency_ms` (read via a serde alias) and was also applied to the playhead, which
+made a negative value move the playhead ahead of the audio. Pre-v0.0.18 configs stored
 `audio_latency_seconds`. Because of the old unit bug, that shifted hits *later* by
-`seconds/2`, so it is migrated to `output_latency_ms = −seconds × 500`.
+`seconds/2`, so it is migrated to `hit_offset_ms = −seconds × 500`.
 
 ## Scoring
 

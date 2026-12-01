@@ -5,7 +5,7 @@
   loop completion (Gold Mode / metrics) all call it, so they can never disagree.
 
   All positions are in clock ticks (8th notes, see timebase.rs), and user hits are already
-  in *heard* time (corrected for output latency when recorded).
+  in *hit* time (corrected for `hit_offset_ms` when recorded).
 */
 
 use serde::{Deserialize, Serialize};

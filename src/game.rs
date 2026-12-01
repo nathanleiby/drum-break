@@ -121,11 +121,12 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
     let mut ui_state = UIState::default().selector_vec(&selector_vec);
     ui_state.set_selected_idx(gs.selected_loop_idx);
     ui_state.set_current_beat(audio.current_beat());
+    ui_state.set_playhead_tick(audio.playhead_tick());
     ui_state.set_current_loop(audio.current_loop());
     ui_state.set_is_playing(!audio.is_paused());
     ui_state.set_bpm(audio.get_bpm() as f32);
     ui_state.set_beats_per_loop(gs.beats_per_loop);
-    ui_state.set_output_latency_ms(audio.get_output_latency_ms());
+    ui_state.set_hit_offset_ms(audio.get_hit_offset_ms());
     // Only hand the UI the hits it can show (it judges recent loops every frame), not the
     // whole session. One extra loop of margin covers hits assigned early to the next loop.
     let lookback_loops = UI_LOOKBACK_LOOPS + 1;
@@ -182,11 +183,11 @@ pub fn update_windows(gs: &mut GameState, audio: &Audio) {
 /// Scores each loop once all of its hits are in, then logs a metric and updates Gold Mode.
 ///
 /// Hits up to `windows.miss` before a downbeat belong to that next loop (see
-/// `score::loop_index_for_tick`), and hits are in heard time, so loop `n` is complete
-/// once the heard position reaches `(n+1)·L − windows.miss`.
+/// `score::loop_index_for_tick`), and hits are in hit time, so loop `n` is complete
+/// once hit time reaches `(n+1)·L − windows.miss`.
 pub fn process_loop_completion(gs: &mut GameState, audio: &mut Audio) {
     let len = gs.beats_per_loop as f64;
-    let completed = ((audio.heard_clock_tick() + gs.windows.miss) / len).floor() as i64 - 1;
+    let completed = ((audio.hit_clock_tick() + gs.windows.miss) / len).floor() as i64 - 1;
     if completed < gs.last_completed_loop {
         // loop length grew (e.g. switched loops); don't re-report old loops
         gs.last_completed_loop = completed;
@@ -336,16 +337,16 @@ pub fn process_user_events(
                 audio.reschedule();
             }
             Events::TrackForCalibration => {
-                if let Some(latency_ms) = audio.track_for_calibration() {
-                    audio.set_output_latency_ms(latency_ms);
-                    gs.config.output_latency_ms = latency_ms;
+                if let Some(offset_ms) = audio.track_for_calibration() {
+                    audio.set_hit_offset_ms(offset_ms);
+                    gs.config.hit_offset_ms = offset_ms;
                     gs.config_dirty = true;
                 }
             }
-            Events::SetAudioLatency { delta_ms } => {
-                let updated_val = audio.get_output_latency_ms() + delta_ms;
-                audio.set_output_latency_ms(updated_val);
-                gs.config.output_latency_ms = updated_val;
+            Events::AdjustHitOffset { delta_ms } => {
+                let updated_val = audio.get_hit_offset_ms() + delta_ms;
+                audio.set_hit_offset_ms(updated_val);
+                gs.config.hit_offset_ms = updated_val;
                 gs.config_dirty = true;
             }
             Events::ToggleDebugMode => {

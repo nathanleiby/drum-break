@@ -28,8 +28,8 @@ pub enum Events {
         beat: f64,
     },
     TrackForCalibration,
-    /// Adjust `output_latency_ms` by this many milliseconds.
-    SetAudioLatency {
+    /// Adjust `hit_offset_ms` (calibrated hit latency) by this many milliseconds.
+    AdjustHitOffset {
         delta_ms: f64,
     },
     ToggleMetronome,

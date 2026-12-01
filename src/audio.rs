@@ -59,12 +59,12 @@ pub struct Audio {
     groove_volume: f64,
     metronome_volume: f64,
 
-    /// Hits in *heard* time, i.e. already corrected for `output_latency_ms`.
+    /// Hits in *hit* time, i.e. already corrected for `hit_offset_ms`.
     /// Kept sorted by `clock_tick` (see `track_user_hit`, `hits_since`).
     pub user_hits: Vec<UserHit>,
     /// Recent calibration tap offsets, in ms (raw, uncorrected).
     calibration_input: VecDeque<f64>,
-    output_latency_ms: f64,
+    hit_offset_ms: f64,
 
     /// Smooths the stepwise Kira clock so hits can be placed precisely (see ClockEstimator).
     clock_estimator: ClockEstimator,
@@ -113,7 +113,7 @@ impl Audio {
 
             user_hits: vec![],
             calibration_input: VecDeque::new(),
-            output_latency_ms: conf.output_latency_ms,
+            hit_offset_ms: conf.hit_offset_ms,
             clock_estimator: ClockEstimator::new(),
             origin: Instant::now(),
         }
@@ -139,17 +139,18 @@ impl Audio {
         Ok(())
     }
 
-    // audio latency
-    pub fn get_output_latency_ms(&self) -> f64 {
-        self.output_latency_ms
+    // hit offset (calibrated latency between a sound being scheduled and the player's
+    // hit for it being recorded: output latency + MIDI input latency + playing habits)
+    pub fn get_hit_offset_ms(&self) -> f64 {
+        self.hit_offset_ms
     }
 
-    pub fn set_output_latency_ms(&mut self, latency_ms: f64) {
-        self.output_latency_ms = latency_ms;
+    pub fn set_hit_offset_ms(&mut self, offset_ms: f64) {
+        self.hit_offset_ms = offset_ms;
     }
 
-    fn output_latency_ticks(&self) -> f64 {
-        ms_to_ticks(self.output_latency_ms, self.bpm)
+    fn hit_offset_ticks(&self) -> f64 {
+        ms_to_ticks(self.hit_offset_ms, self.bpm)
     }
 
     // beats per loop
@@ -312,26 +313,28 @@ impl Audio {
         self.clock_estimator.tick_at(self.secs_since_origin(at))
     }
 
-    /// The clock position the player is *hearing* right now (clock minus output latency).
-    /// User hits, the playhead and scoring all live in this time domain.
-    pub fn heard_clock_tick(&self) -> f64 {
-        // Stopped/rewound: nothing is in flight, so show the playhead at the start rather
-        // than offset by latency (which would put it near beat 1 when latency < 0).
-        if self.is_paused() && self.current_clock_tick() == 0. {
-            return 0.;
-        }
-        self.clock_tick_at(Instant::now()) - self.output_latency_ticks()
+    /// The clock position right now. Scheduled sounds play as the clock reaches them, so
+    /// this is what the player is hearing (output latency is a few ms and not modelled).
+    /// Drives the playhead.
+    pub fn playhead_tick(&self) -> f64 {
+        self.clock_tick_at(Instant::now())
     }
 
-    /// Position within the loop (in heard time), in `[0, beats_per_loop)`.
+    /// "Now" in hit time: the tick a hit recorded right now would get (clock minus
+    /// `hit_offset_ms`). Scoring and loop completion live in this time domain.
+    pub fn hit_clock_tick(&self) -> f64 {
+        self.playhead_tick() - self.hit_offset_ticks()
+    }
+
+    /// Position within the loop (in hit time), in `[0, beats_per_loop)`.
     pub fn current_beat(&self) -> f64 {
-        self.heard_clock_tick()
-            .rem_euclid(self.beats_per_loop as f64)
+        self.hit_clock_tick().rem_euclid(self.beats_per_loop as f64)
     }
 
-    /// Index of the loop being heard. Negative just after start if latency > 0.
+    /// Index of the loop being judged (in hit time). Negative just after start if the
+    /// hit offset is > 0.
     pub fn current_loop(&self) -> i64 {
-        (self.heard_clock_tick() / self.beats_per_loop as f64).floor() as i64
+        (self.hit_clock_tick() / self.beats_per_loop as f64).floor() as i64
     }
 
     pub fn get_bpm(&self) -> f64 {
@@ -403,17 +406,17 @@ impl Audio {
     /// saves a user's hits, so they can be displayed and checked for accuracy
     ///
     /// `at` is when the hit happened; it's placed on the smoothed clock and converted to
-    /// heard time (minus output latency). Hits while paused are ignored.
+    /// hit time (minus `hit_offset_ms`). Hits while paused are ignored.
     pub fn track_user_hit(&mut self, instrument: Instrument, at: Instant) {
         if self.is_paused() {
             return;
         }
-        let tick = self.clock_tick_at(at) - self.output_latency_ticks();
+        let tick = self.clock_tick_at(at) - self.hit_offset_ticks();
         // Almost always appends; hits can arrive slightly out of order across a frame or
         // after a latency change.
         let idx = self.user_hits.partition_point(|h| h.clock_tick <= tick);
         self.user_hits.insert(idx, UserHit::new(instrument, tick));
-        log::debug!("Capture {:?} at heard tick {:.3}", instrument, tick);
+        log::debug!("Capture {:?} at hit tick {:.3}", instrument, tick);
     }
 
     /// Hits at or after `tick` (cheap: `user_hits` is sorted).
@@ -427,7 +430,7 @@ impl Audio {
     /// Each tap's raw (uncorrected) offset to the nearest quarter note is recorded in ms,
     /// and the latency estimate is the median of the last `CALIBRATION_TAPS` taps. Using
     /// quarter notes (where the metronome clicks) means latency up to half a quarter note
-    /// is measured unambiguously. Returns the new `output_latency_ms`, or None until
+    /// is measured unambiguously. Returns the new `hit_offset_ms`, or None until
     /// enough taps have been collected.
     pub fn track_for_calibration(&mut self) -> Option<f64> {
         let offset_ticks =

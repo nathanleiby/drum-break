@@ -62,18 +62,22 @@ hits and playback share one time base.
 - **A "beat" is an 8th note.** The Kira clock runs at `bpm * TICKS_PER_QUARTER_NOTE (2)`
   ticks/min (`timebase.rs`). Loop JSON, `Voices`, grid columns, and `UserHit::clock_tick`
   are all in ticks. A 16-"beat" loop is 2 bars of 4/4. Issue #19 tracks re-basing this.
-- **Hits are stored in heard time.** `Audio::track_user_hit` computes
-  `estimator.tick_at(hit_instant) − ms_to_ticks(output_latency_ms)`. The playhead
-  (`heard_clock_tick`) uses the same domain. Nothing downstream should apply latency again.
-- **`output_latency_ms`** (confy `AppConfig`) is the delay from scheduled sample to the
-  player hearing it. Calibrate with `=` (tap along with the metronome; median of the last 8
-  taps against the nearest quarter note), or nudge with `[` / `]`. Legacy
-  `audio_latency_seconds` configs are migrated exactly (`config.rs`).
+- **Hits are stored in hit time.** `Audio::track_user_hit` computes
+  `estimator.tick_at(hit_instant) − ms_to_ticks(hit_offset_ms)`. Scoring, loop
+  completion and `current_beat`/`current_loop` use the same domain (`hit_clock_tick`).
+  Nothing downstream should apply the offset again.
+- **The playhead is the clock itself** (`playhead_tick`, no offset): sounds play as the
+  clock reaches them. Don't shift it by `hit_offset_ms`.
+- **`hit_offset_ms`** (confy `AppConfig`, formerly `output_latency_ms`) is how late hits
+  register vs. the sound played along with (audio + MIDI latency + habits). Calibrate with
+  `=` (tap along with the metronome; median of the last 8 taps against the nearest
+  quarter note), or nudge with `[` / `]`. Legacy `audio_latency_seconds` configs are
+  migrated exactly (`config.rs`).
 - **One scoring path: `score::judge_loop`.** Matching is one-to-one per instrument,
   closest pair first. Unmatched hits are *extras* and lower the score:
   `(correct + 0.5·close) / (notes + extras)`. Gold Mode needs `is_ace()`.
 - **Loop membership:** a hit up to `windows.miss` before a downbeat belongs to the next
-  loop (`score::loop_index_for_tick`). Loop *n* is judged once heard time passes
+  loop (`score::loop_index_for_tick`). Loop *n* is judged once hit time passes
   `(n+1)·L − miss`.
 - **Windows are in ms** via `score::Strictness` (Relaxed/Standard/Tight, or the legacy
   tempo-relative one), converted to ticks every frame. Miss is capped at half an 8th note.
@@ -102,7 +106,7 @@ hits and playback share one time base.
 
 `1`-`0` hit an instrument (Crash, Ride, OpenHH, ClosedHH, Tom1-3, Snare, Kick, PedalHH) ·
 `Space` play/pause · `s` stop (rewind + clear hits) · `↑/↓` BPM ±1 (hold `←/→` to repeat) · `m` metronome · `r` reset hits ·
-`=` calibration tap · `[` / `]` latency ∓1ms (Shift: 10ms) · `a` dev tools · `z` FPS ·
+`=` calibration tap · `[` / `]` hit offset ∓1ms (Shift: 10ms) · `a` dev tools · `z` FPS ·
 `/` help · `q` quit.
 
 ## Conventions
