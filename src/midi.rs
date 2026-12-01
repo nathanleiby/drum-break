@@ -4,7 +4,6 @@
  Thanks to: https://github.com/TanTanDev/midi_game
 */
 
-use log::info;
 use std::string::*;
 use std::sync::{Arc, Mutex};
 use web_time::Instant;
@@ -76,7 +75,7 @@ impl MidiInput {
             .into_iter()
             .filter_map(|p| midi_input.port_name(&p).ok().map(|name| (p, name)))
             .collect();
-        log::info!(
+        log::debug!(
             "MIDI input ports: {:?}",
             ports.iter().map(|(_, n)| n).collect::<Vec<_>>()
         );
@@ -95,39 +94,52 @@ impl MidiInput {
     /// Take all note-ons received since the last call.
     pub fn drain_note_ons(&self) -> Vec<MidiInputDataRaw> {
         let pressed = std::mem::take(&mut *self.note_ons.lock().unwrap());
-        if !pressed.is_empty() {
-            log::info!("Pressed midi: {:?}", pressed);
-        }
         pressed
     }
 
-    pub fn connect(&mut self) {
+    /// Start listening. Returns false (and logs why) if the port couldn't be opened, e.g.
+    /// because the device was unplugged in the meantime.
+    pub fn connect(&mut self) -> bool {
         log::info!("Connecting to midi device: {}", self.device_name);
+        let Some(midi_input) = self.midi_input.take() else {
+            // already connected
+            return self.connection.is_some();
+        };
         let note_ons = self.note_ons.clone();
-        self.connection = Some(
-            self.midi_input
-                .take() // consume midi_input because it will be sent to thread
-                .unwrap()
-                .connect(
-                    &self.input_port,
-                    self.device_name.as_str(),
-                    // NOTE: runs on midir's thread, not the game thread. Stamp arrival time
-                    // first, before any logging or locking.
-                    move |stamp, message, _| {
-                        let arrived_at = Instant::now();
-                        let Some(v) = MidiInputDataRaw::parse(stamp, message, arrived_at) else {
-                            return;
-                        };
-                        info!("{}: {:?} (len = {})", stamp, v, message.len());
-                        info!("{}", MIDI_FUNCTION_NAMES[v.status as usize - 128]);
-                        if v.is_note_on() {
-                            note_ons.lock().unwrap().push(v);
-                        }
-                    },
-                    (),
-                )
-                .expect("can't connect to midi device"),
+        let result = midi_input.connect(
+            &self.input_port,
+            self.device_name.as_str(),
+            // NOTE: runs on midir's thread, not the game thread. Stamp arrival time
+            // first, before any logging or locking.
+            move |stamp, message, _| {
+                let arrived_at = Instant::now();
+                let Some(v) = MidiInputDataRaw::parse(stamp, message, arrived_at) else {
+                    return;
+                };
+                // Debug level: aftertouch / CC from hi-hat pedals can be very chatty.
+                // Run with RUST_LOG=debug to see every message.
+                log::debug!(
+                    "{}: {} {:?}",
+                    stamp,
+                    MIDI_FUNCTION_NAMES[v.status as usize - 128],
+                    v
+                );
+                if v.is_note_on() {
+                    note_ons.lock().unwrap().push(v);
+                }
+            },
+            (),
         );
+        match result {
+            Ok(connection) => {
+                self.connection = Some(connection);
+                true
+            }
+            Err(e) => {
+                log::error!("can't connect to midi device '{}': {}", self.device_name, e);
+                false
+            }
+        }
     }
 
     pub fn get_device_name(&self) -> &str {

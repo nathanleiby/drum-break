@@ -5,12 +5,21 @@
   and flushing the internally stored events after the have been consumed via process().
 */
 
+use std::time::Duration;
+
+use web_time::Instant;
+
 use crate::{consts::*, events::Events, midi::MidiInput, voices::Instrument};
+
+/// While no MIDI device is attached, look for one this often, so a kit can be plugged in
+/// after the app starts (#24).
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(3);
 
 pub struct MidiInputHandler {
     midi_input: Option<MidiInput>,
     /// Note mapping for the connected device, chosen once at connect time.
     mapping: DeviceMapping,
+    last_connect_attempt: Instant,
 }
 
 impl MidiInputHandler {
@@ -18,6 +27,7 @@ impl MidiInputHandler {
         let mut handler = Self {
             midi_input: None,
             mapping: mapping_for_device(""),
+            last_connect_attempt: Instant::now(),
         };
         handler.refresh_connected_device();
         handler
@@ -25,19 +35,36 @@ impl MidiInputHandler {
 
     /// (Re)connect, preferring a port whose name matches a known kit.
     pub fn refresh_connected_device(&mut self) {
-        let mut midi_input = MidiInput::new(is_known_device);
-        match midi_input {
-            Some(ref mut midi_input) => {
-                midi_input.connect();
-                self.mapping = mapping_for_device(midi_input.get_device_name());
-                log::info!(
-                    "using MIDI mapping '{}' for device '{}'",
-                    self.mapping.label,
-                    midi_input.get_device_name()
-                );
+        self.connect(true);
+    }
+
+    fn connect(&mut self, warn_if_missing: bool) {
+        self.last_connect_attempt = Instant::now();
+        // drop any old connection first, so its port is released
+        self.midi_input = None;
+        let midi_input = match MidiInput::new(is_known_device) {
+            Some(mut m) => {
+                if m.connect() {
+                    self.mapping = mapping_for_device(m.get_device_name());
+                    log::info!(
+                        "using MIDI mapping '{}' for device '{}'",
+                        self.mapping.label,
+                        m.get_device_name()
+                    );
+                    Some(m)
+                } else {
+                    None
+                }
             }
-            None => log::warn!("warning: no midi input device found"),
-        }
+            None => {
+                if warn_if_missing {
+                    log::warn!("no midi input device found");
+                } else {
+                    log::debug!("no midi input device found");
+                }
+                None
+            }
+        };
 
         self.midi_input = midi_input;
     }
@@ -60,18 +87,33 @@ impl MidiInputHandler {
     /// Each hit carries the instant its MIDI message arrived, so Audio can place it on the
     /// clock precisely instead of at frame time.
     pub fn process(&mut self) -> Vec<Events> {
+        if self.midi_input.is_none() && self.last_connect_attempt.elapsed() >= RECONNECT_INTERVAL {
+            self.connect(false);
+        }
         let Some(midi_input) = &self.midi_input else {
             return vec![];
         };
         let mut events = vec![];
         for midi in midi_input.drain_note_ons() {
-            for ins in ALL_INSTRUMENTS.iter() {
-                if self.mapping.notes(ins).contains(&midi.note_number) {
+            match self.mapping.instrument_for(midi.note_number) {
+                Some(ins) => {
+                    log::info!(
+                        "MIDI note {} (velocity {}) -> {:?}",
+                        midi.note_number,
+                        midi.note_velocity,
+                        ins
+                    );
                     events.push(Events::UserHit {
-                        instrument: *ins,
+                        instrument: ins,
                         at: midi.arrived_at,
                     });
                 }
+                None => log::warn!(
+                    "MIDI note {} (velocity {}) isn't mapped to an instrument in '{}'",
+                    midi.note_number,
+                    midi.note_velocity,
+                    self.mapping.label
+                ),
             }
         }
         events
@@ -94,6 +136,15 @@ struct DeviceMapping {
 }
 
 impl DeviceMapping {
+    /// The instrument a note triggers, if any (a note maps to at most one instrument; see
+    /// the `no_note_triggers_two_instruments` test).
+    fn instrument_for(&self, note: u8) -> Option<Instrument> {
+        ALL_INSTRUMENTS
+            .iter()
+            .copied()
+            .find(|ins| self.notes(ins).contains(&note))
+    }
+
     fn notes(&self, ins: &Instrument) -> &'static [u8] {
         match ins {
             Instrument::ClosedHihat => self.closed_hihat,
@@ -198,6 +249,14 @@ mod tests {
         assert_eq!(mapping_for_device("Alesis Nitro").label, ALESIS_NITRO.label);
         assert_eq!(mapping_for_device("Some Other Kit").label, ROLAND_TD.label);
         assert!(!is_known_device("IAC Driver Bus 1"));
+    }
+
+    #[test]
+    fn it_looks_up_instruments_by_note() {
+        assert_eq!(ROLAND_TD.instrument_for(42), Some(Instrument::ClosedHihat));
+        assert_eq!(ROLAND_TD.instrument_for(46), Some(Instrument::OpenHihat));
+        assert_eq!(ROLAND_TD.instrument_for(36), Some(Instrument::Kick));
+        assert_eq!(ROLAND_TD.instrument_for(0), None);
     }
 
     #[test]
