@@ -1,8 +1,6 @@
 /*
   Data structures describing the notes to be played on each instrument.
 */
-use std::error::Error;
-
 use serde::{Deserialize, Serialize};
 
 use crate::consts::ALL_INSTRUMENTS;
@@ -157,8 +155,10 @@ pub struct Loop {
     pub voices: VoicesFromJSON,
 }
 
+// Loops are embedded with include_dir! at runtime; reading from disk is only used by tests.
+#[cfg(test)]
 impl Loop {
-    pub fn new_from_file(path: &str) -> Result<Self, Box<dyn Error>> {
+    pub fn new_from_file(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         // load file at path
         let f = std::fs::File::open(path)?;
         let out: Self = serde_json::from_reader(f)?;
