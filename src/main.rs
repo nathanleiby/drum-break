@@ -147,7 +147,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
         ui.render(&compute_ui_state(
             &gs,
             &audio,
-            midi_input.attached_device_name(),
+            &format!(
+                "{} ({} mapping)",
+                midi_input.attached_device_name(),
+                midi_input.mapping_label()
+            ),
         ));
 
         macroquad_console.update(&mut my_cvars);

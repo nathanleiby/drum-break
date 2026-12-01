@@ -5,34 +5,36 @@
   and flushing the internally stored events after the have been consumed via process().
 */
 
-use std::collections::HashSet;
-
-use web_time::Instant;
-
 use crate::{consts::*, events::Events, midi::MidiInput, voices::Instrument};
 
 pub struct MidiInputHandler {
     midi_input: Option<MidiInput>,
+    /// Note mapping for the connected device, chosen once at connect time.
+    mapping: DeviceMapping,
 }
 
 impl MidiInputHandler {
     pub fn new() -> Self {
-        let mut midi_input = MidiInput::new();
-        match midi_input {
-            Some(ref mut midi_input) => {
-                midi_input.connect();
-            }
-            None => log::warn!("warning: no midi input device found"),
-        }
-
-        Self { midi_input }
+        let mut handler = Self {
+            midi_input: None,
+            mapping: mapping_for_device(""),
+        };
+        handler.refresh_connected_device();
+        handler
     }
 
+    /// (Re)connect, preferring a port whose name matches a known kit.
     pub fn refresh_connected_device(&mut self) {
-        let mut midi_input = MidiInput::new();
+        let mut midi_input = MidiInput::new(is_known_device);
         match midi_input {
             Some(ref mut midi_input) => {
                 midi_input.connect();
+                self.mapping = mapping_for_device(midi_input.get_device_name());
+                log::info!(
+                    "using MIDI mapping '{}' for device '{}'",
+                    self.mapping.label,
+                    midi_input.get_device_name()
+                );
             }
             None => log::warn!("warning: no midi input device found"),
         }
@@ -48,6 +50,11 @@ impl MidiInputHandler {
         }
     }
 
+    /// Which note mapping is in use (e.g. "Roland TD / General MIDI").
+    pub fn mapping_label(&self) -> &'static str {
+        self.mapping.label
+    }
+
     /// convert any user input since the last frame into Events
     ///
     /// Each hit carries the instant its MIDI message arrived, so Audio can place it on the
@@ -56,120 +63,157 @@ impl MidiInputHandler {
         let Some(midi_input) = &self.midi_input else {
             return vec![];
         };
-        get_midi_hits(midi_input)
-            .into_iter()
-            .map(|(instrument, at)| Events::UserHit { instrument, at })
-            .collect()
+        let mut events = vec![];
+        for midi in midi_input.drain_note_ons() {
+            for ins in ALL_INSTRUMENTS.iter() {
+                if self.mapping.notes(ins).contains(&midi.note_number) {
+                    events.push(Events::UserHit {
+                        instrument: *ins,
+                        at: midi.arrived_at,
+                    });
+                }
+            }
+        }
+        events
     }
 }
 
-struct InputConfigMidi {
-    kick: HashSet<u8>,
-    snare: HashSet<u8>,
-    closed_hi_hat: HashSet<u8>,
-    open_hi_hat: HashSet<u8>,
-    ride: HashSet<u8>,
-    crash: HashSet<u8>,
-    tom_1: HashSet<u8>,
-    tom_2: HashSet<u8>,
-    tom_3: HashSet<u8>,
-    pedal_hihat: HashSet<u8>,
+/// MIDI note numbers that trigger each instrument, for one kind of device.
+struct DeviceMapping {
+    label: &'static str,
+    kick: &'static [u8],
+    snare: &'static [u8],
+    closed_hihat: &'static [u8],
+    open_hihat: &'static [u8],
+    pedal_hihat: &'static [u8],
+    ride: &'static [u8],
+    crash: &'static [u8],
+    tom1: &'static [u8],
+    tom2: &'static [u8],
+    tom3: &'static [u8],
 }
 
-impl InputConfigMidi {
-    pub fn get_note_numbers(&self, ins: &Instrument) -> &HashSet<u8> {
+impl DeviceMapping {
+    fn notes(&self, ins: &Instrument) -> &'static [u8] {
         match ins {
-            Instrument::ClosedHihat => &self.closed_hi_hat,
-            Instrument::Snare => &self.snare,
-            Instrument::Kick => &self.kick,
-            Instrument::OpenHihat => &self.open_hi_hat,
-            Instrument::Ride => &self.ride,
-            Instrument::Crash => &self.crash,
-            Instrument::Tom1 => &self.tom_1,
-            Instrument::Tom2 => &self.tom_2,
-            Instrument::Tom3 => &self.tom_3,
-            Instrument::PedalHiHat => &self.pedal_hihat,
+            Instrument::ClosedHihat => self.closed_hihat,
+            Instrument::Snare => self.snare,
+            Instrument::Kick => self.kick,
+            Instrument::OpenHihat => self.open_hihat,
+            Instrument::Ride => self.ride,
+            Instrument::Crash => self.crash,
+            Instrument::Tom1 => self.tom1,
+            Instrument::Tom2 => self.tom2,
+            Instrument::Tom3 => self.tom3,
+            Instrument::PedalHiHat => self.pedal_hihat,
         }
     }
 }
 
-fn get_midi_hits(midi_input: &MidiInput) -> Vec<(Instrument, Instant)> {
-    let mut out = vec![];
+/// Roland TD-17 / TD-27 factory map, which is also close to the General MIDI drum map, so
+/// it's the fallback for unknown devices. See docs/td17-midi-mapping.md.
+/// - https://support.roland.com/hc/en-us/articles/360005173411-TD-17-Default-Factory-MIDI-Note-Map
+/// - https://support.roland.com/hc/en-us/articles/4407474950811-TD-27-Default-MIDI-Note-Map
+const ROLAND_TD: DeviceMapping = DeviceMapping {
+    label: "Roland TD / General MIDI",
+    kick: &[36],
+    snare: &[38, 40, 37],    // head, rim, cross-stick
+    closed_hihat: &[42, 22], // bow, edge
+    open_hihat: &[46, 26],   // bow, edge
+    pedal_hihat: &[44],
+    ride: &[51, 53, 59],      // bow, bell, edge
+    crash: &[49, 55, 57, 52], // crash 1 bow/edge, crash 2 bow/edge
+    tom1: &[48, 50],          // head, rim
+    tom2: &[45, 47],          // head, rim
+    tom3: &[43, 58],          // head, rim
+};
 
-    // midi device: "MPK Mini Mk II"
-    let mpk_mini_mk_ii = InputConfigMidi {
-        closed_hi_hat: HashSet::from_iter(vec![44, 48]),
-        snare: HashSet::from_iter(vec![45, 49]),
-        kick: HashSet::from_iter(vec![46, 50]),
-        open_hi_hat: HashSet::from_iter(vec![47, 51]),
-        ride: HashSet::from_iter(vec![]),
-        crash: HashSet::from_iter(vec![]),
-        tom_1: HashSet::from_iter(vec![]),
-        tom_2: HashSet::from_iter(vec![]),
-        tom_3: HashSet::from_iter(vec![]),
-        pedal_hihat: HashSet::from_iter(vec![]),
-    };
+/// Alesis Nitro module (user guide v1.2, p38). See docs/td17-midi-mapping.md.
+const ALESIS_NITRO: DeviceMapping = DeviceMapping {
+    label: "Alesis Nitro",
+    kick: &[36],
+    snare: &[38, 40], // head, rim
+    closed_hihat: &[42],
+    open_hihat: &[46, 23], // open, half-open
+    pedal_hihat: &[44],
+    ride: &[51],
+    crash: &[49, 57, 21],    // crash 1, crash 2, splash
+    tom1: &[48, 50],         // head, rim
+    tom2: &[45, 47],         // head, rim
+    tom3: &[43, 58, 41, 39], // tom 3 + tom 4 (head, rim)
+};
 
-    // https://support.roland.com/hc/en-us/articles/360005173411-TD-17-Default-Factory-MIDI-Note-Map
-    let td17 = InputConfigMidi {
-        closed_hi_hat: HashSet::from_iter(vec![42, 22]),
-        snare: HashSet::from_iter(vec![38, 40, 37]),
-        kick: HashSet::from_iter(vec![36]),
-        open_hi_hat: HashSet::from_iter(vec![46, 26]),
-        ride: HashSet::from_iter(vec![51, 53, 59]),
-        crash: HashSet::from_iter(vec![49, 55, 57, 52]),
-        tom_1: HashSet::from_iter(vec![50, 48]),
-        tom_2: HashSet::from_iter(vec![47, 45]),
-        tom_3: HashSet::from_iter(vec![58, 43]),
-        pedal_hihat: HashSet::from_iter(vec![44]),
-    };
+/// Akai MPK Mini Mk II pads (handy for testing without a kit).
+const MPK_MINI_MK_II: DeviceMapping = DeviceMapping {
+    label: "MPK Mini Mk II",
+    kick: &[46, 50],
+    snare: &[45, 49],
+    closed_hihat: &[44, 48],
+    open_hihat: &[47, 51],
+    pedal_hihat: &[],
+    ride: &[],
+    crash: &[],
+    tom1: &[],
+    tom2: &[],
+    tom3: &[],
+};
 
-    // https://support.roland.com/hc/en-us/articles/4407474950811-TD-27-Default-MIDI-Note-Map
-    let td27 = InputConfigMidi {
-        closed_hi_hat: HashSet::from_iter(vec![42, 22]),
-        snare: HashSet::from_iter(vec![38, 40, 37]),
-        kick: HashSet::from_iter(vec![36]),
-        open_hi_hat: HashSet::from_iter(vec![46, 26]),
-        ride: HashSet::from_iter(vec![51, 53, 59]),
-        crash: HashSet::from_iter(vec![49, 55, 57, 52]),
-        tom_1: HashSet::from_iter(vec![50, 48]),
-        tom_2: HashSet::from_iter(vec![47, 45]),
-        tom_3: HashSet::from_iter(vec![58, 43]),
-        pedal_hihat: HashSet::from_iter(vec![44]),
-    };
+fn known_mapping(device_name: &str) -> Option<DeviceMapping> {
+    match device_name {
+        "MPK Mini Mk II" => Some(MPK_MINI_MK_II),
+        s if s.contains("TD-17") || s.contains("TD-27") => Some(ROLAND_TD),
+        s if s.contains("Nitro") => Some(ALESIS_NITRO),
+        _ => None,
+    }
+}
 
-    let alesis_nitro = InputConfigMidi {
-        closed_hi_hat: HashSet::from_iter(vec![42]),
-        snare: HashSet::from_iter(vec![38]),
-        kick: HashSet::from_iter(vec![36]),
-        open_hi_hat: HashSet::from_iter(vec![46, 23]),
-        ride: HashSet::from_iter(vec![]),
-        crash: HashSet::from_iter(vec![]),
-        tom_1: HashSet::from_iter(vec![]),
-        tom_2: HashSet::from_iter(vec![]),
-        tom_3: HashSet::from_iter(vec![]),
-        pedal_hihat: HashSet::from_iter(vec![]),
-    };
+fn is_known_device(device_name: &str) -> bool {
+    known_mapping(device_name).is_some()
+}
 
-    let ic_midi = match midi_input.get_device_name() {
-        "MPK Mini Mk II" => mpk_mini_mk_ii,
-        s if s.contains("TD-17") => td17,
-        s if s.contains("TD-27") => td27,
-        s if s.contains("Nitro") => alesis_nitro,
-        _ => {
-            log::warn!("warning: unknown midi device, using default of 'td27'");
-            td27
+fn mapping_for_device(device_name: &str) -> DeviceMapping {
+    known_mapping(device_name).unwrap_or_else(|| {
+        if !device_name.is_empty() {
+            log::warn!(
+                "unknown midi device '{}', using the '{}' mapping",
+                device_name,
+                ROLAND_TD.label
+            );
         }
-    };
+        ROLAND_TD
+    })
+}
 
-    // map each note-on to the instrument(s) it triggers for this device
-    for midi in midi_input.drain_note_ons() {
-        for ins in ALL_INSTRUMENTS.iter() {
-            if ic_midi.get_note_numbers(ins).contains(&midi.note_number) {
-                out.push((*ins, midi.arrived_at));
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_maps_known_devices_and_falls_back_to_general_midi() {
+        assert_eq!(mapping_for_device("TD-17").label, ROLAND_TD.label);
+        assert_eq!(
+            mapping_for_device("Roland TD-27 MIDI 1").label,
+            ROLAND_TD.label
+        );
+        assert_eq!(mapping_for_device("Alesis Nitro").label, ALESIS_NITRO.label);
+        assert_eq!(mapping_for_device("Some Other Kit").label, ROLAND_TD.label);
+        assert!(!is_known_device("IAC Driver Bus 1"));
+    }
+
+    #[test]
+    fn no_note_triggers_two_instruments() {
+        for mapping in [ROLAND_TD, ALESIS_NITRO, MPK_MINI_MK_II] {
+            let mut seen = std::collections::HashMap::new();
+            for ins in ALL_INSTRUMENTS {
+                for note in mapping.notes(&ins) {
+                    if let Some(prev) = seen.insert(*note, ins) {
+                        panic!(
+                            "{}: note {note} maps to {prev:?} and {ins:?}",
+                            mapping.label
+                        );
+                    }
+                }
             }
         }
     }
-
-    out
 }

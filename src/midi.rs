@@ -60,7 +60,9 @@ impl MidiInputDataRaw {
 }
 
 impl MidiInput {
-    pub fn new() -> Option<Self> {
+    /// Open the first input port for which `prefer(port_name)` is true, or else the first
+    /// port. Returns None if there are no MIDI inputs.
+    pub fn new(prefer: impl Fn(&str) -> bool) -> Option<Self> {
         log::info!("MidiInput::new()");
         let client_name = format!("midi_input_{}", macroquad::rand::gen_range(0, 1000000));
         let midi_input = midir::MidiInput::new(client_name.as_str());
@@ -69,13 +71,17 @@ impl MidiInput {
         }
         let midi_input = midi_input.unwrap();
 
-        log::info!("port count {}", midi_input.port_count());
-        // grab first device
-        let input_port = midi_input.ports().into_iter().next()?;
-
-        let device_name = midi_input
-            .port_name(&input_port)
-            .expect("can't get name of port");
+        let ports: Vec<(midir::MidiInputPort, String)> = midi_input
+            .ports()
+            .into_iter()
+            .filter_map(|p| midi_input.port_name(&p).ok().map(|name| (p, name)))
+            .collect();
+        log::info!(
+            "MIDI input ports: {:?}",
+            ports.iter().map(|(_, n)| n).collect::<Vec<_>>()
+        );
+        let idx = ports.iter().position(|(_, name)| prefer(name)).unwrap_or(0);
+        let (input_port, device_name) = ports.into_iter().nth(idx)?;
 
         Some(Self {
             midi_input: Some(midi_input),
