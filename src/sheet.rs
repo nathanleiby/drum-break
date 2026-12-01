@@ -26,7 +26,7 @@ const RED: Color32 = Color32::from_rgb(225, 40, 50);
 /// wrong drum shows up as extra hits in its own row). Everything when `show_empty`, or when
 /// the groove is empty (so there's somewhere to click notes in).
 fn visible_instruments(voices: &Voices, hits: &[UserHit], show_empty: bool) -> Vec<Instrument> {
-    let used: Vec<Instrument> = ALL_INSTRUMENTS
+    let used: Vec<Instrument> = DISPLAY_ORDER
         .into_iter()
         .filter(|ins| {
             show_empty
@@ -35,7 +35,7 @@ fn visible_instruments(voices: &Voices, hits: &[UserHit], show_empty: bool) -> V
         })
         .collect();
     if used.is_empty() {
-        ALL_INSTRUMENTS.to_vec()
+        DISPLAY_ORDER.to_vec()
     } else {
         used
     }
@@ -48,7 +48,7 @@ pub fn draw_central_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Ve
 }
 
 /// Width (in points) of the instrument-name column left of the beat grid.
-const LABEL_COLUMN_WIDTH: f32 = 90.;
+const LABEL_COLUMN_WIDTH: f32 = 120.;
 /// Height (in points) of the "1 & 2 & ..." row above the beat grid.
 const COUNT_ROW_HEIGHT: f32 = 22.;
 /// Rows stop growing past this, so a three-drum groove isn't drawn with giant notes.
@@ -322,32 +322,96 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
 
     draw_counts(&painter, ui, count_rect, &axis, ui_state.playhead_tick);
 
-    for (row, ins) in visible.iter().enumerate() {
-        let name = match ins {
-            Instrument::ClosedHihat => "Hi-hat",
-            Instrument::Snare => "Snare",
-            Instrument::Kick => "Kick",
-            Instrument::OpenHihat => "Open Hi-hat",
-            Instrument::Ride => "Ride",
-            Instrument::Crash => "Crash",
-            Instrument::Tom1 => "Tom1 (High)",
-            Instrument::Tom2 => "Tom2 (Med)",
-            Instrument::Tom3 => "Tom3 (Low)",
-            Instrument::PedalHiHat => "Pedal Hi-hat",
-        };
-        let t_rect = Rect::from_min_size(
-            pos2(
-                label_rect.left(),
-                label_rect.top() + row as f32 * row_height,
-            ),
-            vec2(label_rect.width() - 4., row_height),
-        );
-        ui.put(
-            t_rect,
-            egui::Label::new(name).wrap_mode(egui::TextWrapMode::Truncate),
+    draw_labels(&painter, ui, &palette, label_rect, row_height, &visible);
+
+    // hands above, feet below
+    if let Some(first_foot) = visible.iter().position(|i| is_foot(*i)).filter(|r| *r > 0) {
+        let y = row_rect(first_foot).top();
+        painter.line_segment(
+            [pos2(label_rect.left(), y), pos2(grid_rect.right(), y)],
+            (2., palette.line),
         );
     }
 }
+
+/// Instrument names: each with its note head (the legend for the shapes) and the key that
+/// plays it.
+fn draw_labels(
+    painter: &egui::Painter,
+    ui: &egui::Ui,
+    palette: &Palette,
+    label_rect: Rect,
+    row_height: f32,
+    visible: &[Instrument],
+) {
+    let r = (row_height * 0.16).clamp(4., 8.);
+    for (row, ins) in visible.iter().enumerate() {
+        let y = label_rect.top() + (row as f32 + 0.5) * row_height;
+        draw_head_on(
+            painter,
+            head_shape(*ins),
+            pos2(label_rect.left() + r + 2., y),
+            r,
+            palette.ink,
+        );
+        painter.text(
+            pos2(label_rect.left() + 2. * r + 10., y),
+            egui::Align2::LEFT_CENTER,
+            short_name(*ins),
+            egui::FontId::proportional(15.),
+            ui.visuals().text_color(),
+        );
+        if let Some(key) = ALL_INSTRUMENTS.iter().position(|i| i == ins) {
+            painter.text(
+                pos2(label_rect.right() - 8., y),
+                egui::Align2::RIGHT_CENTER,
+                ((key + 1) % 10).to_string(),
+                egui::FontId::monospace(11.),
+                ui.visuals().weak_text_color(),
+            );
+        }
+    }
+}
+
+fn draw_head_on(painter: &egui::Painter, shape: HeadShape, c: Pos2, r: f32, color: Color32) {
+    let mut shapes = vec![];
+    draw_head(&mut shapes, shape, c, r, color);
+    painter.extend(shapes);
+}
+
+pub fn short_name(ins: Instrument) -> &'static str {
+    match ins {
+        Instrument::Crash => "Crash",
+        Instrument::OpenHihat => "Open HH",
+        Instrument::ClosedHihat => "Hi-hat",
+        Instrument::Ride => "Ride",
+        Instrument::Tom1 => "Tom 1",
+        Instrument::Tom2 => "Tom 2",
+        Instrument::Snare => "Snare",
+        Instrument::Tom3 => "Floor tom",
+        Instrument::Kick => "Kick",
+        Instrument::PedalHiHat => "Foot HH",
+    }
+}
+
+fn is_foot(ins: Instrument) -> bool {
+    matches!(ins, Instrument::Kick | Instrument::PedalHiHat)
+}
+
+/// Rows top to bottom, in the order of a drum chart's staff (high to low): cymbals, toms
+/// and snare, then the feet.
+const DISPLAY_ORDER: [Instrument; 10] = [
+    Instrument::Crash,
+    Instrument::OpenHihat,
+    Instrument::ClosedHihat,
+    Instrument::Ride,
+    Instrument::Tom1,
+    Instrument::Tom2,
+    Instrument::Snare,
+    Instrument::Tom3,
+    Instrument::Kick,
+    Instrument::PedalHiHat,
+];
 
 /// A note head, colored by how it was played. A missed note is faded and ringed in red, so
 /// it still reads as the note it was.
