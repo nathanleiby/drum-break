@@ -20,7 +20,7 @@ use crate::{
     consts::{UserHit, ALL_INSTRUMENTS},
     events::Events,
     score::{judge_loop, Accuracy, LoopResult, Strictness, TimingWindows},
-    timebase::grid_x,
+    timebase::{beat_line, count_label, grid_x, BeatLine, TICKS_PER_QUARTER_NOTE},
     voices::{Instrument, Voices},
 };
 
@@ -525,16 +525,20 @@ const VIRTUAL_WIDTH: f32 = 800.;
 const VIRTUAL_HEIGHT: f32 = 1000.;
 /// Width (in points) of the instrument-name column left of the beat grid.
 const LABEL_COLUMN_WIDTH: f32 = 90.;
+/// Height (in points) of the "1 & 2 & ..." row above the beat grid.
+const COUNT_ROW_HEIGHT: f32 = 22.;
 
 fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events>) {
     let (response, painter) = ui.allocate_painter(
         egui::Vec2::new(ui.available_width(), ui.available_height()),
         egui::Sense::hover(),
     );
-    // instrument names get their own column, left of the grid
-    let (label_rect, grid_rect) = response
+    // a row of counts ("1 & 2 & ...") on top, and instrument names in their own column
+    let (count_rect, body_rect) = response
         .rect
-        .split_left_right_at_x(response.rect.left() + LABEL_COLUMN_WIDTH);
+        .split_top_bottom_at_y(response.rect.top() + COUNT_ROW_HEIGHT);
+    let (label_rect, grid_rect) =
+        body_rect.split_left_right_at_x(body_rect.left() + LABEL_COLUMN_WIDTH);
 
     let to_screen = emath::RectTransform::from_to(
         egui::Rect::from_min_size(
@@ -609,7 +613,9 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
 
     draw_zebra_stripes(visible_rows, height_scale, to_screen, &mut shapes);
 
-    draw_vertical_lines(visible_cols, width_scale, to_screen, &mut shapes);
+    draw_quarter_note_shading(visible_cols, width_scale, to_screen, &mut shapes);
+
+    draw_beat_lines(visible_cols, width_scale, to_screen, &mut shapes);
 
     draw_horizontal_lines(visible_rows, height_scale, to_screen, &mut shapes);
 
@@ -643,6 +649,16 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
 
     // render them
     painter.extend(shapes);
+
+    draw_counts(
+        &painter,
+        ui,
+        count_rect,
+        to_screen,
+        visible_cols,
+        width_scale,
+        ui_state.playhead_tick,
+    );
 
     for (row, item) in visible_instruments.iter().enumerate().take(visible_rows) {
         let name = match item {
@@ -710,25 +726,86 @@ fn draw_zebra_stripes(
     }
 }
 
-fn draw_vertical_lines(
+/// Shade every other quarter note's cells (its "1" and "&"), so beats are easy to count.
+fn draw_quarter_note_shading(
+    visible_cols: usize,
+    width_scale: f32,
+    to_screen: RectTransform,
+    shapes: &mut Vec<Shape>,
+) {
+    let per_quarter = TICKS_PER_QUARTER_NOTE as usize;
+    for col in (per_quarter..visible_cols).step_by(2 * per_quarter) {
+        let rect = to_screen.transform_rect(egui::Rect::from_min_size(
+            pos2(col as f32 * width_scale, 0.),
+            egui::Vec2::new(per_quarter as f32 * width_scale, VIRTUAL_HEIGHT),
+        ));
+        shapes.push(egui::Shape::rect_filled(
+            rect,
+            egui::CornerRadius::default(),
+            Color32::from_black_alpha(14),
+        ));
+    }
+}
+
+/// Vertical lines through each beat (the centre of its cell, see `grid_x`): strongest on
+/// bars, then quarter notes, with dashed 8th notes.
+fn draw_beat_lines(
     visible_cols: usize,
     width_scale: f32,
     to_screen: RectTransform,
     shapes: &mut Vec<Shape>,
 ) {
     for col in 0..visible_cols {
-        let base_pos = pos2((col as f32) * width_scale, 0.);
-        let start_pt = to_screen.transform_pos(base_pos);
-        let end_pt = to_screen.transform_pos(base_pos + egui::Vec2::new(0., VIRTUAL_HEIGHT));
+        let x = (col as f32 + 0.5) * width_scale;
+        let points = [
+            to_screen.transform_pos(pos2(x, 0.)),
+            to_screen.transform_pos(pos2(x, VIRTUAL_HEIGHT)),
+        ];
+        match beat_line(col) {
+            BeatLine::Bar => {
+                shapes.push(Shape::line_segment(points, (2.5, Color32::DARK_GRAY)));
+            }
+            BeatLine::Quarter => {
+                shapes.push(Shape::line_segment(points, (1., Color32::DARK_GRAY)));
+            }
+            BeatLine::Eighth => {
+                shapes.extend(Shape::dashed_line(&points, (1., Color32::GRAY), 6., 6.));
+            }
+        }
+    }
+}
 
-        let shape = egui::Shape::line(
-            vec![start_pt, end_pt],
-            egui::Stroke::new(
-                if col % 4 == 0 { 2.0_f32 } else { 0.5_f32 },
-                Color32::DARK_GRAY,
-            ),
+/// "1 & 2 & ..." above each beat, with the one under the playhead highlighted.
+fn draw_counts(
+    painter: &egui::Painter,
+    ui: &egui::Ui,
+    count_rect: egui::Rect,
+    to_screen: RectTransform,
+    visible_cols: usize,
+    width_scale: f32,
+    playhead_tick: f64,
+) {
+    let current_col = grid_x(playhead_tick, visible_cols as f64).floor() as usize;
+    for col in 0..visible_cols {
+        let x = to_screen
+            .transform_pos(pos2((col as f32 + 0.5) * width_scale, 0.))
+            .x;
+        let is_quarter = beat_line(col) != BeatLine::Eighth;
+        let color = if col == current_col {
+            ui.visuals().strong_text_color()
+        } else if is_quarter {
+            ui.visuals().text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let size = if is_quarter { 15. } else { 12. };
+        painter.text(
+            pos2(x, count_rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            count_label(col),
+            egui::FontId::proportional(size),
+            color,
         );
-        shapes.push(shape);
     }
 }
 
@@ -751,8 +828,8 @@ fn draw_horizontal_lines(
     }
 }
 
-/// The cell for column `beat`. A note at tick `beat` is centred in it (see `grid_x`), so
-/// grid lines sit half a beat either side of each note.
+/// The cell for column `beat`. A note at tick `beat` is centred in it (see `grid_x`), on
+/// that beat's grid line.
 fn rect_for_col_row(
     beat: f64,
     row: usize,

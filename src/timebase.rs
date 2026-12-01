@@ -39,6 +39,37 @@ pub fn grid_x(tick: f64, beats_per_loop: f64) -> f64 {
     (tick + 0.5).rem_euclid(beats_per_loop)
 }
 
+/// Ticks per bar (4/4 is assumed throughout).
+pub const TICKS_PER_BAR: usize = 4 * TICKS_PER_QUARTER_NOTE as usize;
+
+/// How prominent the grid line through an (integer) tick is.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum BeatLine {
+    Bar,
+    Quarter,
+    Eighth,
+}
+
+pub fn beat_line(tick: usize) -> BeatLine {
+    if tick.is_multiple_of(TICKS_PER_BAR) {
+        BeatLine::Bar
+    } else if tick.is_multiple_of(TICKS_PER_QUARTER_NOTE as usize) {
+        BeatLine::Quarter
+    } else {
+        BeatLine::Eighth
+    }
+}
+
+/// The count spoken at an (integer) tick: "1", "&", "2", "&", ... restarting every bar.
+pub fn count_label(tick: usize) -> String {
+    let per_quarter = TICKS_PER_QUARTER_NOTE as usize;
+    if tick.is_multiple_of(per_quarter) {
+        ((tick % TICKS_PER_BAR) / per_quarter + 1).to_string()
+    } else {
+        "&".to_string()
+    }
+}
+
 /// Median of a slice (None if empty). Used for calibration, which must be robust to the
 /// occasional stray tap.
 pub fn median(values: &[f64]) -> Option<f64> {
@@ -288,6 +319,16 @@ mod tests {
         // absolute ticks in later loops
         assert!(close(grid_x(16., 16.), 0.5));
         assert!(close(grid_x(37., 16.), 5.5));
+    }
+
+    #[test]
+    fn it_labels_beats() {
+        assert_eq!(beat_line(0), BeatLine::Bar);
+        assert_eq!(beat_line(1), BeatLine::Eighth);
+        assert_eq!(beat_line(2), BeatLine::Quarter);
+        assert_eq!(beat_line(8), BeatLine::Bar);
+        let counts: Vec<String> = (0..10).map(count_label).collect();
+        assert_eq!(counts, ["1", "&", "2", "&", "3", "&", "4", "&", "1", "&"]);
     }
 
     #[test]
