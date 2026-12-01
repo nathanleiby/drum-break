@@ -63,6 +63,10 @@ impl KeyboardInputHandler {
             events.push(Events::Pause)
         }
 
+        if is_key_pressed(KeyCode::S) {
+            events.push(Events::Stop)
+        }
+
         if is_key_pressed(KeyCode::Equal) {
             events.push(Events::TrackForCalibration);
         }

@@ -24,11 +24,11 @@ use crate::config::AppConfig;
 use crate::fps::Fps;
 use crate::ui::*;
 
-use audio::Audio;
+use audio::{Audio, VolumeChannel};
 use consts::{WINDOW_HEIGHT, WINDOW_WIDTH};
 use game::{
-    compute_ui_state, process_loop_completion, process_user_events, update_windows, GameState,
-    Loops,
+    compute_ui_state, process_loop_completion, process_user_events, save_config_if_dirty,
+    startup_events, update_windows, GameState, Loops,
 };
 use keyboard_input_handler::KeyboardInputHandler;
 
@@ -102,6 +102,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let conf = AppConfig::new();
     log::debug!("App Config: {:?}", &conf);
     gs.strictness = conf.strictness;
+    gs.config = conf.clone();
 
     let mut audio = if MOCK_INITIAL_STATE {
         Audio::new_mock(&conf)
@@ -109,15 +110,27 @@ async fn main() -> Result<(), Box<dyn Error>> {
         Audio::new(&conf)
     };
     audio.initialize().await?;
+    audio.set_volume(VolumeChannel::Master, conf.master_volume);
+    audio.set_volume(VolumeChannel::Groove, conf.groove_volume);
+    audio.set_volume(VolumeChannel::Metronome, conf.metronome_volume);
+    if conf.metronome_enabled {
+        audio.toggle_metronome();
+    }
+    // resume where the user left off (#3)
+    let mut pending_events = startup_events(&gs);
+    let mut last_config_save_s = 0.;
 
     // debug
     let mut fps_tracker = Fps::new();
+
+    // Let us save settings when the window is closed (handled as Events::Quit).
+    prevent_quit();
 
     let mut ui = UI::new();
     loop {
         audio.update_clock_estimate();
 
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut pending_events);
         // read user's input and translate to events
         if !macroquad_console.is_open() {
             events.extend(keyboard_input.process());
@@ -125,21 +138,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         events.extend(ui.flush_events());
 
         events.extend(midi_input.process());
+        if is_quit_requested() {
+            events.push(events::Events::Quit);
+        }
 
         // change game state
         update_windows(&mut gs, &audio);
         process_loop_completion(&mut gs, &mut audio);
-        process_user_events(
-            &mut gs.voices,
-            &mut audio,
-            &mut gs.flags,
-            &gs.loops,
-            &mut gs.selected_loop_idx,
-            &events,
-            &mut gs.strictness,
-            &mut midi_input,
-            &mut gs.beats_per_loop,
-        )?;
+        process_user_events(&mut gs, &mut audio, &mut midi_input, &events)?;
+        save_config_if_dirty(&mut gs, get_time(), &mut last_config_save_s, 1.0);
 
         audio.schedule(&gs.voices).await?;
 

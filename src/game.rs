@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::{env, fs};
 
-use crate::audio::Audio;
+use crate::audio::{Audio, VolumeChannel};
 use crate::config::AppConfig;
 use crate::consts::DEFAULT_BEATS_PER_LOOP;
 use crate::egui_ui::{UIState, UI_LOOKBACK_LOOPS};
@@ -58,6 +58,9 @@ pub struct GameState {
     pub beats_per_loop: usize,
     /// Highest loop index that has been scored by `process_loop_completion`.
     pub last_completed_loop: i64,
+    /// Persisted settings. Set `config_dirty` after changing them (see `save_config_if_dirty`).
+    pub config: AppConfig,
+    pub config_dirty: bool,
 }
 
 impl GameState {
@@ -75,6 +78,8 @@ impl GameState {
             windows: TimingWindows::default(),
             beats_per_loop: DEFAULT_BEATS_PER_LOOP,
             last_completed_loop: -1,
+            config: AppConfig::default(),
+            config_dirty: false,
         }
     }
 
@@ -101,6 +106,8 @@ impl GameState {
             windows: TimingWindows::default(),
             beats_per_loop: DEFAULT_BEATS_PER_LOOP,
             last_completed_loop: -1,
+            config: AppConfig::default(),
+            config_dirty: false,
         }
     }
 }
@@ -124,6 +131,11 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
     ui_state.set_desired_hits(&gs.voices);
     ui_state.set_are_side_panels_visible(gs.flags.side_panels_visible);
     ui_state.set_metronome_enabled(audio.is_metronome_enabled());
+    ui_state.set_volumes(
+        audio.volume(VolumeChannel::Master),
+        audio.volume(VolumeChannel::Groove),
+        audio.volume(VolumeChannel::Metronome),
+    );
 
     ui_state.set_is_dev_tools_visible(gs.flags.dev_tools_visible);
     ui_state.set_windows(gs.windows);
@@ -141,6 +153,21 @@ struct UserMetric {
     score: f64,
     extras: usize,
     bpm: f64,
+}
+
+/// Persist settings changes, at most every `min_interval_s` (holding an arrow key changes
+/// the BPM every frame, and we don't want to write the file that often).
+pub fn save_config_if_dirty(
+    gs: &mut GameState,
+    now_s: f64,
+    last_save_s: &mut f64,
+    min_interval_s: f64,
+) {
+    if gs.config_dirty && now_s - *last_save_s >= min_interval_s {
+        gs.config.save();
+        gs.config_dirty = false;
+        *last_save_s = now_s;
+    }
 }
 
 /// Timing windows are defined in ms (per `Strictness`) but scoring works in ticks, so
@@ -229,18 +256,30 @@ fn log_user_metric(user_metric: &UserMetric) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Apply settings restored from the config at launch (#3).
+pub fn startup_events(gs: &GameState) -> Vec<Events> {
+    let mut events = vec![];
+    let idx = gs
+        .config
+        .last_loop
+        .as_ref()
+        .and_then(|name| gs.loops.iter().position(|(n, _)| n == name))
+        .unwrap_or(0);
+    if idx < gs.loops.len() {
+        events.push(Events::ChangeLoop(idx));
+    }
+    if let Some(bpm) = gs.config.last_bpm {
+        events.push(Events::SetBPM(bpm));
+    }
+    events
+}
+
 /// update application state based on events (that came from user input)
-#[allow(clippy::too_many_arguments)]
 pub fn process_user_events(
-    voices: &mut Voices,
+    gs: &mut GameState,
     audio: &mut Audio,
-    flags: &mut Flags,
-    loops: &Vec<(String, Loop)>,
-    selected_loop_idx: &mut usize,
-    events: &Vec<Events>,
-    strictness: &mut Strictness,
     midi_input: &mut MidiInputHandler,
-    beats_per_loop: &mut usize,
+    events: &[Events],
 ) -> Result<(), Box<dyn Error>> {
     for event in events {
         info!("[user event] {:?}", event);
@@ -251,13 +290,34 @@ pub fn process_user_events(
             Events::Pause => {
                 audio.toggle_pause();
             }
+            Events::Stop => {
+                audio.stop();
+                gs.last_completed_loop = -1;
+                gs.gold_mode.correct_takes = 0;
+                gs.gold_mode.was_gold = false;
+            }
+            Events::SetVolume { channel, value } => {
+                audio.set_volume(*channel, *value);
+                let v = audio.volume(*channel);
+                match channel {
+                    VolumeChannel::Master => gs.config.master_volume = v,
+                    VolumeChannel::Groove => gs.config.groove_volume = v,
+                    VolumeChannel::Metronome => gs.config.metronome_volume = v,
+                }
+                gs.config_dirty = true;
+            }
             Events::ChangeBPM { delta } => {
                 audio.set_bpm(audio.get_bpm() + delta);
+                gs.config.last_bpm = Some(audio.get_bpm());
+                gs.config_dirty = true;
             }
             Events::SetBPM(val) => {
                 audio.set_bpm(*val);
+                gs.config.last_bpm = Some(audio.get_bpm());
+                gs.config_dirty = true;
             }
             Events::Quit => {
+                gs.config.save();
                 std::process::exit(0);
             }
             Events::ResetHits => {
@@ -268,50 +328,60 @@ pub fn process_user_events(
             }
             Events::ToggleBeat { ins, beat } => {
                 info!("toggling beat: {:?} {:?}", *ins, *beat);
-                voices.toggle_beat(*ins, *beat);
+                gs.voices.toggle_beat(*ins, *beat);
+                audio.reschedule();
             }
             Events::TrackForCalibration => {
                 if let Some(latency_ms) = audio.track_for_calibration() {
                     audio.set_output_latency_ms(latency_ms);
-                    AppConfig::with(latency_ms, *strictness).save();
+                    gs.config.output_latency_ms = latency_ms;
+                    gs.config_dirty = true;
                 }
             }
             Events::SetAudioLatency { delta_ms } => {
                 let updated_val = audio.get_output_latency_ms() + delta_ms;
                 audio.set_output_latency_ms(updated_val);
-                AppConfig::with(updated_val, *strictness).save();
+                gs.config.output_latency_ms = updated_val;
+                gs.config_dirty = true;
             }
             Events::ToggleDebugMode => {
-                flags.ui_debug_mode = !flags.ui_debug_mode;
+                gs.flags.ui_debug_mode = !gs.flags.ui_debug_mode;
             }
             Events::ToggleMetronome => {
                 audio.toggle_metronome();
+                gs.config.metronome_enabled = audio.is_metronome_enabled();
+                gs.config_dirty = true;
             }
             Events::ChangeLoop(loop_num) => {
-                // voices_options.iter().for_each(|(name, new_loop)| {
-                // if ui.button(None, format!("{:?} ({:?})", name.as_str(), new_loop.bpm)) {
-                let new_loop = loops.as_slice()[*loop_num].clone().1;
-                *voices = Voices::new_from_voices_old_model(&new_loop.voices);
+                let Some((name, new_loop)) = gs.loops.get(*loop_num).cloned() else {
+                    continue;
+                };
+                gs.voices = Voices::new_from_voices_old_model(&new_loop.voices);
                 audio.set_bpm(new_loop.bpm as f64);
-                *beats_per_loop = new_loop.length_in_beats;
+                gs.beats_per_loop = new_loop.length_in_beats;
                 audio.set_beats_per_loop(new_loop.length_in_beats);
-                *selected_loop_idx = *loop_num;
+                audio.reschedule();
+                gs.selected_loop_idx = *loop_num;
+                gs.config.last_loop = Some(name);
+                gs.config.last_bpm = Some(audio.get_bpm());
+                gs.config_dirty = true;
             }
             Events::ToggleDevToolsVisibility => {
-                flags.dev_tools_visible = !flags.dev_tools_visible;
+                gs.flags.dev_tools_visible = !gs.flags.dev_tools_visible;
             }
             Events::SetStrictness(val) => {
-                *strictness = *val;
-                AppConfig::with(audio.get_output_latency_ms(), *strictness).save();
+                gs.strictness = *val;
+                gs.config.strictness = *val;
+                gs.config_dirty = true;
             }
             Events::ToggleHelpVisibility => {
-                flags.help_visible = !flags.help_visible;
+                gs.flags.help_visible = !gs.flags.help_visible;
             }
             Events::ToggleEmptyTrackVisibility => {
-                flags.hide_empty_tracks = !flags.hide_empty_tracks;
+                gs.flags.hide_empty_tracks = !gs.flags.hide_empty_tracks;
             }
             Events::ToggleSidePanelVisibility => {
-                flags.side_panels_visible = !flags.side_panels_visible;
+                gs.flags.side_panels_visible = !gs.flags.side_panels_visible;
             }
             Events::RefreshConnectedMidiDevice => {
                 midi_input.refresh_connected_device();

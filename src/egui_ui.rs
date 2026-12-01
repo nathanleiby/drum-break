@@ -10,6 +10,7 @@ use log::info;
 use macroquad::color::{DARKBLUE, GREEN, LIGHTGRAY, ORANGE, PURPLE, RED};
 
 use crate::{
+    audio::VolumeChannel,
     consts::{UserHit, ALL_INSTRUMENTS},
     events::Events,
     score::{judge_loop, Accuracy, LoopResult, Strictness, TimingWindows},
@@ -24,10 +25,9 @@ pub struct UIState {
     is_playing: bool,
     bpm: f32,
     is_metronome_enabled: bool,
-    #[allow(dead_code)]
-    volume_metronome: f32,
-    #[allow(dead_code)]
-    volume_target_notes: f32,
+    volume_master: f64,
+    volume_metronome: f64,
+    volume_groove: f64,
 
     // audio
     current_loop: i64, // nth loop (in heard time)
@@ -73,8 +73,9 @@ impl Default for UIState {
             bpm: 120.,
 
             is_metronome_enabled: false,
-            volume_metronome: 0.75,
-            volume_target_notes: 0.75,
+            volume_master: 1.,
+            volume_metronome: 1.,
+            volume_groove: 1.,
 
             output_latency_ms: 0.,
 
@@ -142,6 +143,12 @@ impl UIState {
 
     pub fn set_metronome_enabled(&mut self, enabled: bool) {
         self.is_metronome_enabled = enabled;
+    }
+
+    pub fn set_volumes(&mut self, master: f64, groove: f64, metronome: f64) {
+        self.volume_master = master;
+        self.volume_groove = groove;
+        self.volume_metronome = metronome;
     }
 
     pub fn set_is_help_visible(&mut self, val: bool) {
@@ -214,19 +221,44 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
         return;
     }
 
+    const SHORTCUTS: &[(&str, &str)] = &[
+        (
+            "1 - 0",
+            "Hit Crash, Ride, Open HH, Closed HH, Tom 1-3, Snare, Kick, Pedal HH",
+        ),
+        ("Space", "Play / Pause"),
+        ("s", "Stop (rewind and clear hits)"),
+        ("Up / Down", "BPM +1 / -1"),
+        ("Right / Left (hold)", "BPM up / down quickly"),
+        ("m", "Toggle metronome"),
+        ("r", "Clear your hits"),
+        (
+            "=",
+            "Calibration tap (tap along with the metronome ~8 times)",
+        ),
+        ("[ / ]", "Latency -1ms / +1ms (Shift: 10ms)"),
+        ("a", "Show dev tools"),
+        ("z", "Show FPS"),
+        ("`", "Console"),
+        ("/", "Show / hide this help"),
+        ("q", "Quit"),
+    ];
+
     egui::Window::new("Help").show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Show Help");
-            ui.label("?");
-        });
-        ui.horizontal(|ui| {
-            ui.label("Show Dev Tools");
-            ui.label("a");
-        });
-        ui.horizontal(|ui| {
-            ui.label("Show FPS");
-            ui.label("z");
-        });
+        egui::Grid::new("help_grid")
+            .num_columns(2)
+            .striped(true)
+            .show(ui, |ui| {
+                for (key, action) in SHORTCUTS {
+                    ui.monospace(*key);
+                    ui.label(*action);
+                    ui.end_row();
+                }
+            });
+        ui.separator();
+        ui.label("Grid colors: green = correct, orange = early, purple = late, red = miss.");
+        ui.label("Gold Mode: 3 perfect loops in a row raises the BPM.");
+        ui.label("Click a grid cell to add or remove a note.");
     });
 }
 
@@ -265,6 +297,13 @@ fn draw_top_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Even
             };
             if ui.button(button_text).clicked() {
                 events.push(Events::Pause);
+            }
+            if ui
+                .button("Stop")
+                .on_hover_text("Rewind to the start and clear your hits (s)")
+                .clicked()
+            {
+                events.push(Events::Stop);
             }
 
             ui.separator();
@@ -335,8 +374,24 @@ fn draw_left_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Eve
             ui.separator();
 
             ui.add(egui::Label::new("**Volume**"));
-            // TODO: improve volume controls (https://github.com/nathanleiby/drum-break/issues/11)
-            ui.add(egui::Label::new("Metronome"));
+            for (label, channel, value) in [
+                ("Master", VolumeChannel::Master, ui_state.volume_master),
+                ("Groove", VolumeChannel::Groove, ui_state.volume_groove),
+                (
+                    "Metronome",
+                    VolumeChannel::Metronome,
+                    ui_state.volume_metronome,
+                ),
+            ] {
+                ui.label(label);
+                let mut v = value;
+                if ui
+                    .add(egui::Slider::new(&mut v, 0.0..=1.0).show_value(false))
+                    .changed()
+                {
+                    events.push(Events::SetVolume { channel, value: v });
+                }
+            }
             let button_text = match ui_state.is_metronome_enabled {
                 true => "Disable Metronome",
                 false => "Enable Metronome",

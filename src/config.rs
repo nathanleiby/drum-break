@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::score::Strictness;
 
 /// Persisted user settings (via confy; saving silently no-ops on web).
-#[derive(Default, Debug, Serialize, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
     /// Time from a sample's scheduled clock time until the player hears it (plus any
     /// MIDI input delay). Hits are shifted *earlier* by this much when recorded.
@@ -14,9 +14,48 @@ pub struct AppConfig {
     #[serde(default)]
     pub strictness: Strictness,
 
+    /// The loop that was selected last time (by name), restored on launch (#3).
+    #[serde(default)]
+    pub last_loop: Option<String>,
+
+    /// The BPM used last time, restored on launch (#3).
+    #[serde(default)]
+    pub last_bpm: Option<f64>,
+
+    #[serde(default)]
+    pub metronome_enabled: bool,
+
+    /// Volumes, as amplitudes in 0..=1 (#11).
+    #[serde(default = "full_volume")]
+    pub master_volume: f64,
+    #[serde(default = "full_volume")]
+    pub groove_volume: f64,
+    #[serde(default = "full_volume")]
+    pub metronome_volume: f64,
+
     /// Legacy (<= v0.0.17) setting. Only read, to migrate into `output_latency_ms`.
     #[serde(default, skip_serializing)]
     audio_latency_seconds: Option<f64>,
+}
+
+fn full_volume() -> f64 {
+    1.
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            output_latency_ms: 0.,
+            strictness: Strictness::default(),
+            last_loop: None,
+            last_bpm: None,
+            metronome_enabled: false,
+            master_volume: full_volume(),
+            groove_volume: full_volume(),
+            metronome_volume: full_volume(),
+            audio_latency_seconds: None,
+        }
+    }
 }
 
 impl AppConfig {
@@ -30,14 +69,6 @@ impl AppConfig {
             cfg.save();
         }
         cfg
-    }
-
-    pub fn with(output_latency_ms: f64, strictness: Strictness) -> Self {
-        Self {
-            output_latency_ms,
-            strictness,
-            audio_latency_seconds: None,
-        }
     }
 
     /// The legacy value was *added* to hit positions after converting seconds with
@@ -77,5 +108,14 @@ mod tests {
 
         let current: AppConfig = serde_json::from_str(r#"{"output_latency_ms": 42.0}"#).unwrap();
         assert_eq!(current.migrated().output_latency_ms, 42.);
+    }
+
+    #[test]
+    fn it_defaults_missing_fields() {
+        let old: AppConfig = serde_json::from_str(r#"{"output_latency_ms": 42.0}"#).unwrap();
+        assert_eq!(old.master_volume, 1.);
+        assert_eq!(old.metronome_volume, 1.);
+        assert_eq!(old.last_loop, None);
+        assert!(!old.metronome_enabled);
     }
 }

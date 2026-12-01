@@ -10,6 +10,12 @@ pub enum Events {
         at: Instant,
     },
     Pause,
+    /// Pause, rewind to the start of the loop and clear hits (#7).
+    Stop,
+    SetVolume {
+        channel: crate::audio::VolumeChannel,
+        value: f64,
+    },
     ChangeBPM {
         delta: f64,
     },
