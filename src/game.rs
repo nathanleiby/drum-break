@@ -6,7 +6,7 @@ use crate::config::AppConfig;
 use crate::consts::DEFAULT_BEATS_PER_LOOP;
 use crate::egui_ui::UIState;
 use crate::midi_input_handler::MidiInputHandler;
-use crate::score::{judge_loop, TimingWindows};
+use crate::score::{judge_loop, Strictness, TimingWindows};
 use crate::time::current_time_millis;
 use crate::voices::{Voices, VoicesFromJSON};
 
@@ -52,6 +52,8 @@ pub struct GameState {
     pub selected_loop_idx: usize,
     pub loops: Loops,
     pub flags: Flags,
+    pub strictness: Strictness,
+    /// Derived from `strictness` and the current BPM every frame (see `update_windows`).
     pub windows: TimingWindows,
     pub beats_per_loop: usize,
     /// Highest loop index that has been scored by `process_loop_completion`.
@@ -69,6 +71,7 @@ impl GameState {
             selected_loop_idx: 0,
             loops,
             flags: Flags::new(),
+            strictness: Strictness::default(),
             windows: TimingWindows::default(),
             beats_per_loop: DEFAULT_BEATS_PER_LOOP,
             last_completed_loop: -1,
@@ -94,6 +97,7 @@ impl GameState {
                 },
             )],
             flags: Flags::new(),
+            strictness: Strictness::default(),
             windows: TimingWindows::default(),
             beats_per_loop: DEFAULT_BEATS_PER_LOOP,
             last_completed_loop: -1,
@@ -119,6 +123,7 @@ pub fn compute_ui_state(gs: &GameState, audio: &Audio, midi_device_name: &str) -
 
     ui_state.set_is_dev_tools_visible(gs.flags.dev_tools_visible);
     ui_state.set_windows(gs.windows);
+    ui_state.set_strictness(gs.strictness);
     ui_state.set_is_help_visible(gs.flags.help_visible);
     ui_state.set_hide_empty_tracks(gs.flags.hide_empty_tracks);
     ui_state.set_midi_device_name(midi_device_name);
@@ -132,6 +137,12 @@ struct UserMetric {
     score: f64,
     extras: usize,
     bpm: f64,
+}
+
+/// Timing windows are defined in ms (per `Strictness`) but scoring works in ticks, so
+/// they're re-derived whenever the tempo may have changed.
+pub fn update_windows(gs: &mut GameState, audio: &Audio) {
+    gs.windows = gs.strictness.windows(audio.get_bpm());
 }
 
 /// Scores each loop once all of its hits are in, then logs a metric and updates Gold Mode.
@@ -223,7 +234,7 @@ pub fn process_user_events(
     loops: &Vec<(String, Loop)>,
     selected_loop_idx: &mut usize,
     events: &Vec<Events>,
-    windows: &mut TimingWindows,
+    strictness: &mut Strictness,
     midi_input: &mut MidiInputHandler,
     beats_per_loop: &mut usize,
 ) -> Result<(), Box<dyn Error>> {
@@ -261,13 +272,13 @@ pub fn process_user_events(
             Events::TrackForCalibration => {
                 if let Some(latency_ms) = audio.track_for_calibration() {
                     audio.set_output_latency_ms(latency_ms);
-                    AppConfig::with_output_latency_ms(latency_ms).save();
+                    AppConfig::with(latency_ms, *strictness).save();
                 }
             }
             Events::SetAudioLatency { delta_ms } => {
                 let updated_val = audio.get_output_latency_ms() + delta_ms;
                 audio.set_output_latency_ms(updated_val);
-                AppConfig::with_output_latency_ms(updated_val).save();
+                AppConfig::with(updated_val, *strictness).save();
             }
             Events::ToggleDebugMode => {
                 flags.ui_debug_mode = !flags.ui_debug_mode;
@@ -288,11 +299,9 @@ pub fn process_user_events(
             Events::ToggleDevToolsVisibility => {
                 flags.dev_tools_visible = !flags.dev_tools_visible;
             }
-            Events::SetCorrectMargin(val) => {
-                windows.correct = val.clamp(0., windows.miss);
-            }
-            Events::SetMissMargin(val) => {
-                windows.miss = val.max(windows.correct);
+            Events::SetStrictness(val) => {
+                *strictness = *val;
+                AppConfig::with(audio.get_output_latency_ms(), *strictness).save();
             }
             Events::ToggleHelpVisibility => {
                 flags.help_visible = !flags.help_visible;

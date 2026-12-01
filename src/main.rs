@@ -26,7 +26,10 @@ use crate::ui::*;
 
 use audio::Audio;
 use consts::{WINDOW_HEIGHT, WINDOW_WIDTH};
-use game::{compute_ui_state, process_loop_completion, process_user_events, GameState, Loops};
+use game::{
+    compute_ui_state, process_loop_completion, process_user_events, update_windows, GameState,
+    Loops,
+};
 use keyboard_input_handler::KeyboardInputHandler;
 
 use macroquad::prelude::*;
@@ -98,6 +101,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // the clock each frame.
     let conf = AppConfig::new();
     log::debug!("App Config: {:?}", &conf);
+    gs.strictness = conf.strictness;
 
     let mut audio = if MOCK_INITIAL_STATE {
         Audio::new_mock(&conf)
@@ -121,6 +125,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         events.extend(midi_input.process());
 
         // change game state
+        update_windows(&mut gs, &audio);
         process_loop_completion(&mut gs, &mut audio);
         process_user_events(
             &mut gs.voices,
@@ -129,7 +134,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             &gs.loops,
             &mut gs.selected_loop_idx,
             &events,
-            &mut gs.windows,
+            &mut gs.strictness,
             &mut midi_input,
             &mut gs.beats_per_loop,
         )?;

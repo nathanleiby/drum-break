@@ -35,6 +35,5 @@ pub enum Events {
     // Dev Tools
     ToggleDebugMode,
     ToggleDevToolsVisibility,
-    SetCorrectMargin(f64),
-    SetMissMargin(f64),
+    SetStrictness(crate::score::Strictness),
 }

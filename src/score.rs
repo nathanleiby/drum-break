@@ -8,8 +8,11 @@
   in *heard* time (corrected for output latency when recorded).
 */
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     consts::{UserHit, ALL_INSTRUMENTS},
+    timebase::{ms_to_ticks, ticks_to_ms},
     voices::{Instrument, Voices},
 };
 
@@ -27,8 +30,8 @@ pub enum Accuracy {
 // - Floating point math has comparison/equality challenges
 // - Can't hash floating point numbers out of the gate
 
-// Default windows, in *ticks* (8th notes), so they scale with tempo: at 60 BPM,
-// CORRECT_MARGIN ≈ ±76ms; at 180 BPM it is ≈ ±25ms.
+// Tempo-relative windows, in *ticks* (8th notes): at 60 BPM CORRECT_MARGIN ≈ ±76ms; at
+// 180 BPM it is ≈ ±25ms. Used by `Strictness::TempoRelative` (the pre-v0.0.18 behavior).
 pub const CORRECT_MARGIN: f64 = 0.151; // TODO: hacky fix 0.15 -> 0.151 due to floating point comparison. let's try Decimal later
 pub const MISS_MARGIN: f64 = 0.3;
 
@@ -49,7 +52,68 @@ impl Default for TimingWindows {
     }
 }
 
+/// Upper bound on the miss window, in ticks: half an 8th note, i.e. the midpoint between
+/// two neighboring 8ths. Only matters at very fast tempos (Standard hits it above 200 BPM).
+const MAX_MISS_TICKS: f64 = 0.5;
+
+/// How strict timing judgement is. Persisted in AppConfig.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Strictness {
+    Relaxed,
+    #[default]
+    Standard,
+    Tight,
+    /// Windows are a fixed fraction of an 8th note, so they tighten as tempo rises.
+    TempoRelative,
+}
+
+impl Strictness {
+    pub const ALL: [Strictness; 4] = [
+        Strictness::Relaxed,
+        Strictness::Standard,
+        Strictness::Tight,
+        Strictness::TempoRelative,
+    ];
+
+    /// (correct, miss) in milliseconds, or None for tempo-relative.
+    fn ms(&self) -> Option<(f64, f64)> {
+        match self {
+            Strictness::Relaxed => Some((50., 100.)),
+            Strictness::Standard => Some((35., 75.)),
+            Strictness::Tight => Some((20., 50.)),
+            Strictness::TempoRelative => None,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Strictness::Relaxed => "Relaxed (±50ms)",
+            Strictness::Standard => "Standard (±35ms)",
+            Strictness::Tight => "Tight (±20ms)",
+            Strictness::TempoRelative => "Tempo-relative (legacy)",
+        }
+    }
+
+    pub fn windows(&self, bpm: f64) -> TimingWindows {
+        match self.ms() {
+            None => TimingWindows::default(),
+            Some((correct_ms, miss_ms)) => {
+                let miss = ms_to_ticks(miss_ms, bpm).min(MAX_MISS_TICKS);
+                TimingWindows {
+                    correct: ms_to_ticks(correct_ms, bpm).min(miss),
+                    miss,
+                }
+            }
+        }
+    }
+}
+
 impl TimingWindows {
+    /// (correct, miss) in milliseconds at the given tempo.
+    pub fn as_ms(&self, bpm: f64) -> (f64, f64) {
+        (ticks_to_ms(self.correct, bpm), ticks_to_ms(self.miss, bpm))
+    }
+
     fn classify(&self, offset: f64) -> Accuracy {
         if offset.abs() <= self.correct {
             Accuracy::Correct
@@ -319,6 +383,22 @@ mod tests {
     fn it_marks_unheard_notes_as_unknown() {
         let r = judge_at(&kicks(&[0.]), &[0., 8.], 0, 4.);
         assert_eq!(accs(&r), vec![Accuracy::Correct, Accuracy::Unknown]);
+    }
+
+    #[test]
+    fn it_converts_strictness_to_tempo_independent_windows() {
+        for bpm in [60., 120., 180.] {
+            let (correct, miss) = Strictness::Standard.windows(bpm).as_ms(bpm);
+            assert!((correct - 35.).abs() < 1e-9, "bpm {bpm}");
+            assert!((miss - 75.).abs() < 1e-9, "bpm {bpm}");
+        }
+        // capped at very fast tempos: 240 BPM => 125ms per tick
+        let w = Strictness::Relaxed.windows(240.);
+        assert_eq!(w.miss, MAX_MISS_TICKS);
+        assert_eq!(
+            Strictness::TempoRelative.windows(90.),
+            TimingWindows::default()
+        );
     }
 
     #[test]

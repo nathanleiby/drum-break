@@ -12,7 +12,7 @@ use macroquad::color::{DARKBLUE, GREEN, LIGHTGRAY, ORANGE, PURPLE, RED};
 use crate::{
     consts::{UserHit, ALL_INSTRUMENTS},
     events::Events,
-    score::{judge_loop, Accuracy, LoopResult, TimingWindows},
+    score::{judge_loop, Accuracy, LoopResult, Strictness, TimingWindows},
     voices::{Instrument, Voices},
 };
 
@@ -44,6 +44,7 @@ pub struct UIState {
 
     is_dev_tools_visible: bool,
     windows: TimingWindows,
+    strictness: Strictness,
 
     hide_empty_tracks: bool,
     midi_device_name: String,
@@ -85,6 +86,7 @@ impl Default for UIState {
 
             is_dev_tools_visible: false,
             windows: TimingWindows::default(),
+            strictness: Strictness::default(),
 
             hide_empty_tracks: false,
 
@@ -158,6 +160,10 @@ impl UIState {
         self.windows = val;
     }
 
+    pub fn set_strictness(&mut self, val: Strictness) {
+        self.strictness = val;
+    }
+
     /// Judge loop `loop_idx` (relative to what has been heard so far).
     fn judge(&self, loop_idx: i64) -> LoopResult {
         let heard_until = if loop_idx < self.current_loop {
@@ -224,7 +230,7 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
     });
 }
 
-fn dev_tools(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) {
+fn dev_tools(ctx: &egui::Context, ui_state: &UIState, _events: &mut Vec<Events>) {
     if !ui_state.is_dev_tools_visible {
         return;
     }
@@ -236,23 +242,16 @@ fn dev_tools(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Events>) 
         CollapsingHeader::new("Accuracy")
             .default_open(true)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Correct Margin");
-                    let mut local_correct_margin = ui_state.windows.correct;
-                    let correct_margin_widget = egui::DragValue::new(&mut local_correct_margin);
-                    let correct_margin_widget_resp = correct_margin_widget.ui(ui);
-                    if correct_margin_widget_resp.changed() {
-                        events.push(Events::SetCorrectMargin(local_correct_margin));
-                    }
-
-                    ui.label("Miss Margin");
-                    let mut local_miss_margin = ui_state.windows.miss;
-                    let miss_margin_widget = egui::DragValue::new(&mut local_miss_margin);
-                    let miss_margin_widget_resp = miss_margin_widget.ui(ui);
-                    if miss_margin_widget_resp.changed() {
-                        events.push(Events::SetMissMargin(local_miss_margin));
-                    }
-                });
+                let (correct_ms, miss_ms) = ui_state.windows.as_ms(ui_state.bpm as f64);
+                ui.label(format!(
+                    "{} @ {:.0} BPM: correct ±{:.1}ms ({:.3} ticks), miss ±{:.1}ms ({:.3} ticks)",
+                    ui_state.strictness.label(),
+                    ui_state.bpm,
+                    correct_ms,
+                    ui_state.windows.correct,
+                    miss_ms,
+                    ui_state.windows.miss,
+                ));
             });
     });
 }
@@ -392,6 +391,25 @@ fn draw_right_panel(ctx: &egui::Context, ui_state: &UIState, events: &mut Vec<Ev
                         events.push(Events::SetAudioLatency { delta_ms: 10. });
                     }
                 });
+            });
+
+            ui.separator();
+
+            ui.group(|ui| {
+                ui.add(egui::Label::new("Timing"))
+                    .on_hover_text("How close a hit must be to count as Correct. Extra hits always count against your score.");
+                egui::ComboBox::from_id_source("strictness")
+                    .selected_text(ui_state.strictness.label())
+                    .show_ui(ui, |ui| {
+                        for s in Strictness::ALL {
+                            if ui
+                                .selectable_label(s == ui_state.strictness, s.label())
+                                .clicked()
+                            {
+                                events.push(Events::SetStrictness(s));
+                            }
+                        }
+                    });
             });
 
             ui.separator();

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::score::Strictness;
+
 /// Persisted user settings (via confy; saving silently no-ops on web).
 #[derive(Default, Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
@@ -7,6 +9,10 @@ pub struct AppConfig {
     /// MIDI input delay). Hits are shifted *earlier* by this much when recorded.
     #[serde(default)]
     pub output_latency_ms: f64,
+
+    /// Timing window strictness for scoring.
+    #[serde(default)]
+    pub strictness: Strictness,
 
     /// Legacy (<= v0.0.17) setting. Only read, to migrate into `output_latency_ms`.
     #[serde(default, skip_serializing)]
@@ -20,9 +26,10 @@ impl AppConfig {
         cfg.migrated()
     }
 
-    pub fn with_output_latency_ms(output_latency_ms: f64) -> Self {
+    pub fn with(output_latency_ms: f64, strictness: Strictness) -> Self {
         Self {
             output_latency_ms,
+            strictness,
             audio_latency_seconds: None,
         }
     }
