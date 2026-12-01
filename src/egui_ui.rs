@@ -40,7 +40,7 @@ pub struct UIState {
     pub(crate) windows: TimingWindows,
     pub(crate) strictness: Strictness,
 
-    pub(crate) hide_empty_tracks: bool,
+    pub(crate) show_empty_tracks: bool,
     pub(crate) show_timing_windows: bool,
     pub(crate) midi_device_name: String,
     // user interaction state
@@ -85,7 +85,7 @@ impl Default for UIState {
             windows: TimingWindows::default(),
             strictness: Strictness::default(),
 
-            hide_empty_tracks: false,
+            show_empty_tracks: false,
             show_timing_windows: false,
 
             midi_device_name: "".to_string(),
@@ -195,8 +195,8 @@ impl UIState {
         self.show_timing_windows = val;
     }
 
-    pub fn set_hide_empty_tracks(&mut self, val: bool) {
-        self.hide_empty_tracks = val;
+    pub fn set_show_empty_tracks(&mut self, val: bool) {
+        self.show_empty_tracks = val;
     }
 
     pub fn set_midi_device_name(&mut self, val: &str) {
@@ -483,11 +483,12 @@ fn draw_right_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Even
             ui.separator();
 
             ui.add(egui::Label::new("**UI**"));
-            let button_text = match ui_state.hide_empty_tracks {
-                true => "Show Empty Tracks",
-                false => "Hide Empty Tracks",
-            };
-            if ui.button(button_text).clicked() {
+            let mut show_empty = ui_state.show_empty_tracks;
+            if ui
+                .checkbox(&mut show_empty, "Show unused drums")
+                .on_hover_text("Show a row for every drum, not just the ones this groove (or you) played.")
+                .changed()
+            {
                 events.push(Events::ToggleEmptyTrackVisibility);
             }
 

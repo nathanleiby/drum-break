@@ -8,12 +8,12 @@ use eframe::egui::{
 use log::info;
 
 use crate::{
-    consts::ALL_INSTRUMENTS,
+    consts::{UserHit, ALL_INSTRUMENTS},
     egui_ui::UIState,
     events::Events,
     score::{Accuracy, LoopResult, TimingWindows},
     timebase::{beat_line, count_label, grid_x, BeatLine, TICKS_PER_QUARTER_NOTE},
-    voices::Instrument,
+    voices::{Instrument, Voices},
 };
 
 // The palette the grid has always used (originally macroquad's named colors).
@@ -23,6 +23,25 @@ const GREEN: Color32 = Color32::from_rgb(0, 228, 48);
 const RED: Color32 = Color32::from_rgb(230, 41, 55);
 const LIGHTGRAY: Color32 = Color32::from_rgb(200, 200, 200);
 const DARKBLUE: Color32 = Color32::from_rgb(0, 82, 172);
+
+/// The rows to draw: the drums the groove uses, plus any the player has hit recently (so a
+/// wrong drum shows up as extra hits in its own row). Everything when `show_empty`, or when
+/// the groove is empty (so there's somewhere to click notes in).
+fn visible_instruments(voices: &Voices, hits: &[UserHit], show_empty: bool) -> Vec<Instrument> {
+    let used: Vec<Instrument> = ALL_INSTRUMENTS
+        .into_iter()
+        .filter(|ins| {
+            show_empty
+                || !voices.get_instrument_beats(ins).is_empty()
+                || hits.iter().any(|h| h.instrument == *ins)
+        })
+        .collect();
+    if used.is_empty() {
+        ALL_INSTRUMENTS.to_vec()
+    } else {
+        used
+    }
+}
 
 pub fn draw_central_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events>) {
     egui::CentralPanel::default_margins().show(ui, |ui| {
@@ -64,16 +83,12 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
         ),
     );
 
-    let visible_instruments: Vec<&Instrument> = if ui_state.hide_empty_tracks {
-        ALL_INSTRUMENTS
-            .iter()
-            .enumerate()
-            .filter(|(_, ins)| !ui_state.desired_hits.get_instrument_beats(ins).is_empty())
-            .map(|(_, ins)| ins)
-            .collect()
-    } else {
-        ALL_INSTRUMENTS.iter().filter(|_| true).collect()
-    };
+    let visible = visible_instruments(
+        &ui_state.desired_hits,
+        &ui_state.user_hits,
+        ui_state.show_empty_tracks,
+    );
+    let visible_instruments: Vec<&Instrument> = visible.iter().collect();
 
     let visible_rows = visible_instruments.len();
     let visible_cols = ui_state.beats_per_loop;
@@ -517,5 +532,30 @@ fn draw_note_successes(
             color.gamma_multiply(0.45),
         ));
         shapes.push(Shape::rect_filled(band(windows.correct), rounding, color));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_shows_only_used_drums_plus_ones_you_hit() {
+        let mut voices = Voices::new();
+        voices.toggle_beat(Instrument::Kick, 0.);
+        voices.toggle_beat(Instrument::Snare, 2.);
+        assert_eq!(
+            visible_instruments(&voices, &[], false),
+            vec![Instrument::Snare, Instrument::Kick]
+        );
+
+        let hits = [UserHit::new(Instrument::Tom2, 3.)];
+        assert_eq!(
+            visible_instruments(&voices, &hits, false),
+            vec![Instrument::Tom2, Instrument::Snare, Instrument::Kick]
+        );
+
+        assert_eq!(visible_instruments(&voices, &[], true).len(), 10);
+        assert_eq!(visible_instruments(&Voices::new(), &[], false).len(), 10);
     }
 }
