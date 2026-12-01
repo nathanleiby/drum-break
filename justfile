@@ -31,3 +31,7 @@ code_coverage:
     cargo tarpaulin -o html && open tarpaulin-report.html
 
 pre_commit: lint test_all build
+
+# Render the main views to target/ui-snapshots/*.png (headless, needs a GPU)
+ui_snapshots:
+    cargo test render_ui_snapshots -- --ignored

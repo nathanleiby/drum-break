@@ -12,6 +12,8 @@ use midi_input_handler::MidiInputHandler;
 
 mod score;
 mod time;
+#[cfg(test)]
+mod ui_snapshots;
 mod timebase;
 mod voices;
 
