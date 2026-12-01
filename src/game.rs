@@ -151,6 +151,9 @@ pub fn process_system_events(
         match msg {
             TxMsg::AudioNew => (),
             TxMsg::StartingLoop(loop_num) => {
+                // NOTE: unlike the grid UI (egui_ui::draw_note_successes), this summary does
+                // NOT apply the configured audio latency, so Gold Mode / metrics can disagree
+                // with the colors the player sees.
                 let last_loop_hits = get_hits_from_nth_loop(
                     &audio.user_hits,
                     (audio.current_loop() - 1) as usize,

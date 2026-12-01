@@ -33,8 +33,28 @@ pub struct MidiInputDataRaw {
 }
 
 impl MidiInputDataRaw {
+    /// Parse a raw MIDI message. Returns `None` for anything that isn't a 3-byte
+    /// channel message (e.g. 1-byte realtime messages like Active Sensing `0xFE` or
+    /// Timing Clock `0xF8`, which midir delivers because ignore flags default to `None`).
+    pub fn parse(stamp: u64, message: &[u8], non_midi_timestamp_ms: u128) -> Option<Self> {
+        if message.len() < 3 || message[0] < 0x80 {
+            return None;
+        }
+        Some(Self {
+            note_number: message[1],
+            timestamp: stamp,
+            non_midi_timestamp_ms,
+            status: message[0],
+            note_velocity: message[2],
+        })
+    }
+
+    /// True for a Note On with non-zero velocity.
+    ///
+    /// Per the MIDI spec, "Note On, velocity 0" means Note Off; many drum modules send
+    /// note-offs this way, and counting them would double-trigger hits (see issue #9).
     pub fn is_note_on(&self) -> bool {
-        self.status >= 144 && self.status <= 159
+        (0x90..=0x9F).contains(&self.status) && self.note_velocity > 0
     }
 }
 
@@ -69,7 +89,7 @@ impl MidiInput {
     pub fn get_pressed_buttons(&self) -> Vec<MidiInputDataRaw> {
         let mut pressed = Vec::new();
         let mut raw_inputs = self.raw_inputs.lock().unwrap();
-        for (_id, raw_input) in raw_inputs.iter_mut() {
+        for raw_input in raw_inputs.values_mut() {
             if raw_input.is_note_on() {
                 pressed.push(*raw_input);
             }
@@ -105,23 +125,28 @@ impl MidiInput {
                 .connect(
                     &self.input_port,
                     self.device_name.as_str(),
+                    // NOTE: runs on midir's thread, not the game thread. `stamp` is a
+                    // backend-specific microsecond timestamp that is currently unused
+                    // (hits are timestamped at the next frame instead; see issue #23).
                     move |stamp, message, _| {
-                        // get timestamp
                         let non_midi_timestamp_ms = current_time_millis();
-                        let midi_function = message[0];
-                        let note_number = message[1];
-                        let v = MidiInputDataRaw {
-                            note_number,
-                            timestamp: stamp,
-                            non_midi_timestamp_ms,
-                            status: midi_function,
-                            note_velocity: message[2],
+                        let Some(v) =
+                            MidiInputDataRaw::parse(stamp, message, non_midi_timestamp_ms)
+                        else {
+                            return;
                         };
                         info!("{}: {:?} (len = {})", stamp, v, message.len());
-                        info!("{}", MIDI_FUNCTION_NAMES[midi_function as usize - 128]);
+                        info!("{}", MIDI_FUNCTION_NAMES[v.status as usize - 128]);
+                        // Only keep hits. Storing note-offs too would let a quick release
+                        // overwrite its own note-on (same key) before the frame reads it.
+                        if !v.is_note_on() {
+                            return;
+                        }
                         let mut rw: std::sync::MutexGuard<HashMap<u8, MidiInputDataRaw>> =
                             raw_inputs.lock().unwrap();
-                        rw.insert(note_number, v);
+                        // Keyed by note number: two hits on the same pad within one frame
+                        // collapse into one.
+                        rw.insert(v.note_number, v);
                     },
                     (),
                 )
@@ -267,3 +292,27 @@ const MIDI_FUNCTION_NAMES: [&str; 128] = [
     "Active Sensing",
     "System Reset",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::MidiInputDataRaw;
+
+    #[test]
+    fn it_ignores_short_realtime_messages() {
+        // Active Sensing / Timing Clock are single-byte messages
+        assert!(MidiInputDataRaw::parse(0, &[0xFE], 0).is_none());
+        assert!(MidiInputDataRaw::parse(0, &[0xF8], 0).is_none());
+    }
+
+    #[test]
+    fn it_treats_note_on_with_zero_velocity_as_note_off() {
+        let hit = MidiInputDataRaw::parse(0, &[0x99, 38, 100], 0).unwrap();
+        assert!(hit.is_note_on());
+
+        let release = MidiInputDataRaw::parse(0, &[0x99, 38, 0], 0).unwrap();
+        assert!(!release.is_note_on());
+
+        let note_off = MidiInputDataRaw::parse(0, &[0x89, 38, 64], 0).unwrap();
+        assert!(!note_off.is_note_on());
+    }
+}

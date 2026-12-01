@@ -23,6 +23,11 @@ pub enum Accuracy {
 // - Floating point math has comparison/equality challenges
 // - Can't hash floating point numbers out of the gate
 
+// Margins are in *ticks* (8th notes), not milliseconds, so the timing window scales
+// with tempo: at 60 BPM, CORRECT_MARGIN ≈ ±76ms; at 180 BPM it is ≈ ±25ms.
+//
+// NOTE: the dev-tools UI lets you edit `GameState::correct_margin`/`miss_margin`, but
+// nothing reads those yet; scoring always uses these constants.
 // TODO: Can I use cvars to tweak these vals at runtime?
 pub const CORRECT_MARGIN: f64 = 0.151; // TODO: hacky fix 0.15 -> 0.151 due to floating point comparison. let's try Decimal later
 pub const MISS_MARGIN: f64 = 0.3;
@@ -187,6 +192,10 @@ pub fn get_user_hit_timings_by_instrument(
 
 /// given timings for desired hits vs user hits, gives an accuracy for each desired hit
 /// the accuracy is based on the first user hit that's within "non miss" range of a desired hit
+///
+/// NOTE: scoring is *desired-note-centric*. Extra user hits that don't match a desired
+/// note are ignored, so they don't lower the score (DESIGN.md's "ace" definition says they
+/// should). The same user hit can also satisfy two adjacent desired notes.
 /// TODO: This system doesn't work if beats are closer together than MISS_MARGIN (perhaps: 32nd notes?)
 pub fn compute_loop_performance_for_voice(
     user_hits: &Vec<f64>,

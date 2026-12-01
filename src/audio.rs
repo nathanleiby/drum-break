@@ -49,13 +49,22 @@ const DEFAULT_BPM: f64 = 60.;
 const MIN_BPM: f64 = 40.;
 const MAX_BPM: f64 = 240.;
 
+/// The Kira clock ticks twice per quarter note, i.e. **one tick == one 8th note**.
+///
+/// Every "beat" value in the app (loop JSON, `Voices`, `UserHit::beat`, the grid columns,
+/// `CORRECT_MARGIN`/`MISS_MARGIN`) is measured in these ticks, so a 16-"beat" loop is
+/// two bars of 4/4. See GitHub issue #19 ("Fix BPM (off by 2x)") for the plan to
+/// re-base everything on quarter notes.
+pub const TICKS_PER_QUARTER_NOTE: f64 = 2.;
+
 impl Audio {
     pub fn new(conf: &AppConfig, tx: Sender<TxMsg>) -> Self {
         let mut manager =
             AudioManager::<DefaultBackend>::new(AudioManagerSettings::default()).unwrap();
         let clock = manager
-            // TODO: investigate bpm * 2 stuff
-            .add_clock(ClockSpeed::TicksPerMinute(DEFAULT_BPM * 2_f64))
+            .add_clock(ClockSpeed::TicksPerMinute(
+                DEFAULT_BPM * TICKS_PER_QUARTER_NOTE,
+            ))
             .unwrap();
 
         tx.send(TxMsg::AudioNew).unwrap();
@@ -213,7 +222,7 @@ impl Audio {
     }
 
     fn get_seconds_per_tick(&self) -> f64 {
-        60. / self.bpm / 2.
+        60. / self.bpm / TICKS_PER_QUARTER_NOTE
     }
 
     pub fn get_bpm(&self) -> f64 {
@@ -222,8 +231,12 @@ impl Audio {
 
     pub fn set_bpm(&mut self, bpm: f64) {
         self.bpm = clamp(bpm, MIN_BPM, MAX_BPM);
-        self.clock
-            .set_speed(ClockSpeed::TicksPerMinute(bpm * 2.), Tween::default())
+        // Use the *clamped* value so the audio clock and `self.bpm` never disagree.
+        // (`* 2.` because one clock tick is an 8th note; see TICKS_PER_QUARTER_NOTE.)
+        self.clock.set_speed(
+            ClockSpeed::TicksPerMinute(self.bpm * TICKS_PER_QUARTER_NOTE),
+            Tween::default(),
+        )
     }
 
     pub fn toggle_pause(&mut self) {
@@ -267,6 +280,11 @@ impl Audio {
     }
 
     /// allows for hitting a single key repeatedly on the heard beat to calibrate the audio latency
+    ///
+    /// KNOWN ISSUE: the returned value is an average distance in *ticks*, but the caller
+    /// stores it as `audio_latency_seconds`. The sign convention also differs from how the
+    /// UI applies the offset (it is *added* to hit times). See docs/ARCHITECTURE.md
+    /// ("Time domains & latency") and docs/pitches/01-trustworthy-timing.md.
     pub fn track_for_calibration(&mut self) -> f64 {
         self.calibration_input.push_back(self.current_beat());
 
@@ -361,7 +379,7 @@ fn schedule_note(
     volume: f64,
     beats_per_loop: f64,
 ) -> Result<(), Box<dyn Error>> {
-    let note_tick = (*note + (loop_num as f64) * beats_per_loop) as u64;
+    let note_tick = *note + (loop_num as f64) * beats_per_loop;
     log::debug!(
         "\tScheduling {:?} ({}) at {}",
         sound.settings,
@@ -369,13 +387,14 @@ fn schedule_note(
         note_tick
     );
 
-    // Set volume and timing
+    // Set volume and timing. Split into whole ticks + fraction so that notes off the
+    // 8th-note grid (e.g. 16ths at x.5) play at the right time instead of being floored.
     let settings = StaticSoundSettings::new()
         .volume(volume)
         .start_time(ClockTime {
             clock: clock.id(),
-            ticks: note_tick,
-            fraction: 0.,
+            ticks: note_tick.floor() as u64,
+            fraction: note_tick.fract(),
         });
 
     manager.play(sound.with_settings(settings))?;

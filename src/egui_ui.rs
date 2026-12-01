@@ -148,6 +148,10 @@ impl UIState {
         self.is_metronome_enabled = enabled;
     }
 
+    /// KNOWN ISSUE: this converts seconds -> *quarter notes*, but the grid is in ticks
+    /// (8th notes, see `audio::TICKS_PER_QUARTER_NOTE`), so the visual offset is half of
+    /// what it should be. Left as-is because users' saved latency values were tuned
+    /// against this behavior; fix together with calibration (docs/pitches/01-trustworthy-timing.md).
     pub fn get_audio_latency_in_beats(&self) -> f32 {
         let beats_per_second = self.bpm / 60.;
         self.latency_offset_s * beats_per_second
@@ -623,7 +627,7 @@ fn draw_vertical_lines(
 
         let shape = egui::Shape::line(
             vec![start_pt, end_pt],
-            egui::Stroke::new(if col % 4 == 0 { 2. } else { 0.5 }, Color32::DARK_GRAY),
+            egui::Stroke::new(if col % 4 == 0 { 2.0_f32 } else { 0.5_f32 }, Color32::DARK_GRAY),
         );
         shapes.push(shape);
     }
@@ -642,7 +646,7 @@ fn draw_horizontal_lines(
         let end_pt = to_screen.transform_pos(base_pos + egui::Vec2::new(VIRTUAL_WIDTH, 0.));
         let shape = egui::Shape::line(
             vec![start_pt, end_pt],
-            egui::Stroke::new(1., Color32::DARK_GRAY),
+            egui::Stroke::new(1.0_f32, Color32::DARK_GRAY),
         );
         shapes.push(shape);
     }
