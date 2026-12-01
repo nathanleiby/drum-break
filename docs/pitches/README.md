@@ -11,6 +11,7 @@ files touched, rabbit holes, no-gos, success criteria).
 | 02 | [Practice Journal and Tendency Report](02-practice-journal.md) | Progress made visible | ~1 wk | 01 (can start in parallel) |
 | 03 | [Groove Library](03-groove-library.md) | Your material | 1–2 wks | none |
 | 04 | [Coach Mode](04-coach-mode.md) | Deliberate-practice loop | ~2 wks | 01, 02 (03 nice to have) |
+| 05 | [Stack Modernization](05-stack-modernization.md) 🚧 phase 1 ✅ | Enabler (honest feedback, stay at kit) | ~1 wk | none |
 
 Suggested order: **01 → (02 ∥ 03) → 04**.
 
