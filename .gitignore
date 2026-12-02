@@ -11,3 +11,5 @@ drum-break.wasm
 
 # vs code extension
 .specstory
+# SpecStory explanation file
+.specstory/.what-is-this.md
