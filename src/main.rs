@@ -103,6 +103,17 @@ impl DrumBreak {
 
 impl eframe::App for DrumBreak {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // With `--features hotpatch` under `dx serve --hotpatch`, code edits reached from
+        // here are patched into the running app at the next frame.
+        #[cfg(feature = "hotpatch")]
+        subsecond::call(|| self.frame(ui));
+        #[cfg(not(feature = "hotpatch"))]
+        self.frame(ui);
+    }
+}
+
+impl DrumBreak {
+    fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let (gs, audio) = (&mut self.gs, &mut self.audio);
 
@@ -178,6 +189,8 @@ fn main() -> eframe::Result {
     use consts::{WINDOW_HEIGHT, WINDOW_WIDTH};
 
     init_native_logger();
+    #[cfg(feature = "hotpatch")]
+    dioxus_devtools::connect_subsecond();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

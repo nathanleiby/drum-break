@@ -35,3 +35,7 @@ pre_commit: lint test_all build
 # Render the main views to target/ui-snapshots/*.png (headless, needs a GPU)
 ui_snapshots:
     cargo test render_ui_snapshots -- --ignored
+
+# Run with UI hot-patching (needs `cargo install dioxus-cli --version 0.7.11 --locked`)
+hot:
+    dx serve --hotpatch --features hotpatch
