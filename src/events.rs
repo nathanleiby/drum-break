@@ -42,6 +42,9 @@ pub enum Events {
     ToggleSidePanelVisibility,
     /// Scrolling view (music moves past a fixed playhead) on / off.
     ToggleScrolling,
+    SetNotation(crate::sheet::Notation),
+    /// Switch to the next notation (grid / staff).
+    CycleNotation,
 
     RefreshConnectedMidiDevice,
 

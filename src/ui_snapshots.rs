@@ -116,6 +116,23 @@ fn render_ui_snapshots() {
             SIZE,
         );
         render(
+            &format!("{name}_staff"),
+            state_for(loop_file, beat, |s| {
+                s.set_notation(crate::sheet::Notation::Staff)
+            }),
+            egui::Theme::Light,
+            SIZE,
+        );
+        render(
+            &format!("{name}_staff_scroll_dark"),
+            state_for(loop_file, beat, |s| {
+                s.set_notation(crate::sheet::Notation::Staff);
+                s.set_scrolling(true);
+            }),
+            egui::Theme::Dark,
+            SIZE,
+        );
+        render(
             &format!("{name}_dark"),
             state_for(loop_file, beat, |_| {}),
             egui::Theme::Dark,

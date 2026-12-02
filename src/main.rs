@@ -8,6 +8,7 @@ mod keyboard_input_handler;
 
 mod midi;
 mod midi_input_handler;
+mod notation;
 use midi_input_handler::MidiInputHandler;
 
 mod score;

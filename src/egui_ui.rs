@@ -44,6 +44,7 @@ pub struct UIState {
     pub(crate) show_timing_windows: bool,
     /// Scrolling view: the music moves past a fixed playhead.
     pub(crate) scrolling: bool,
+    pub(crate) notation: crate::sheet::Notation,
     pub(crate) midi_device_name: String,
     // user interaction state
     // is_dragging,
@@ -90,6 +91,7 @@ impl Default for UIState {
             show_empty_tracks: false,
             show_timing_windows: false,
             scrolling: false,
+            notation: crate::sheet::Notation::default(),
 
             midi_device_name: "".to_string(),
         }
@@ -198,6 +200,10 @@ impl UIState {
         self.show_timing_windows = val;
     }
 
+    pub fn set_notation(&mut self, val: crate::sheet::Notation) {
+        self.notation = val;
+    }
+
     pub fn set_scrolling(&mut self, val: bool) {
         self.scrolling = val;
     }
@@ -240,6 +246,7 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
         ("Up / Down", "BPM +1 / -1"),
         ("Right / Left (hold)", "BPM up / down quickly"),
         ("m", "Toggle metronome"),
+        ("n", "Grid / staff notation"),
         ("f", "Scrolling view on / off"),
         ("r", "Clear your hits"),
         (
@@ -358,6 +365,15 @@ fn draw_top_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events
 
             ui.separator();
 
+            for notation in crate::sheet::Notation::ALL {
+                if ui
+                    .selectable_label(ui_state.notation == notation, notation.label())
+                    .on_hover_text("Grid: a row per drum. Staff: drum notation, like a chart. (n)")
+                    .clicked()
+                {
+                    events.push(Events::SetNotation(notation));
+                }
+            }
             if ui
                 .selectable_label(ui_state.scrolling, "Scroll")
                 .on_hover_text(

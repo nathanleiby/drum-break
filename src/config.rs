@@ -27,6 +27,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub metronome_enabled: bool,
 
+    /// Grid or staff notation.
+    #[serde(default)]
+    pub notation: crate::sheet::Notation,
+
     /// Scrolling view: the music moves past a fixed playhead.
     #[serde(default)]
     pub scrolling: bool,
@@ -56,6 +60,7 @@ impl Default for AppConfig {
             last_loop: None,
             last_bpm: None,
             metronome_enabled: false,
+            notation: Default::default(),
             scrolling: false,
             master_volume: full_volume(),
             groove_volume: full_volume(),

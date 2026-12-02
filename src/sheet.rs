@@ -6,13 +6,15 @@
 
 use eframe::egui::{self, pos2, vec2, Color32, Pos2, Rect, Shape, Stroke};
 use log::info;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     consts::{UserHit, ALL_INSTRUMENTS},
     egui_ui::UIState,
     events::Events,
-    score::{Accuracy, TimingWindows},
-    timebase::{beat_line, count_label, grid_x, BeatLine, TICKS_PER_QUARTER_NOTE},
+    notation::{self, beat_figure, beat_of, staff_step, BeatFigure, Voice},
+    score::{Accuracy, NoteResult, TimingWindows},
+    timebase::{beat_line, count_label, grid_x, BeatLine, TICKS_PER_BAR, TICKS_PER_QUARTER_NOTE},
     voices::{Instrument, Voices},
 };
 
@@ -43,7 +45,7 @@ fn visible_instruments(voices: &Voices, hits: &[UserHit], show_empty: bool) -> V
 
 pub fn draw_central_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Events>) {
     egui::CentralPanel::default_margins().show(ui, |ui| {
-        draw_beat_grid(ui_state, ui, events);
+        draw_sheet(ui_state, ui, events);
     });
 }
 
@@ -230,7 +232,7 @@ fn head_radius(tick_width: f32, row_height: f32) -> f32 {
     (tick_width * 0.3).min(row_height * 0.36)
 }
 
-fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events>) {
+fn draw_sheet(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events>) {
     let (response, painter) = ui.allocate_painter(
         egui::Vec2::new(ui.available_width(), ui.available_height()),
         egui::Sense::hover(),
@@ -244,34 +246,605 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
     );
     let len = ui_state.beats_per_loop;
 
-    // a row of counts ("1 & 2 & ...") on top, and instrument names in their own column
+    // a row of counts ("1 & 2 & ...") on top, and a column for instrument names
     let (count_rect, body_rect) = response
         .rect
         .split_top_bottom_at_y(response.rect.top() + COUNT_ROW_HEIGHT);
-    let row_height = (body_rect.height() / visible.len() as f32).min(MAX_ROW_HEIGHT);
-    let body_rect = Rect::from_min_size(
-        body_rect.min,
-        vec2(body_rect.width(), row_height * visible.len() as f32),
-    );
-    let (label_rect, grid_rect) =
+    let (label_rect, content_rect) =
         body_rect.split_left_right_at_x(body_rect.left() + LABEL_COLUMN_WIDTH);
 
     let axis = TimeAxis {
-        left: grid_rect.left(),
-        tick_width: grid_rect.width() / len as f32,
+        left: content_rect.left(),
+        tick_width: content_rect.width() / len as f32,
         beats_per_loop: len,
         scroll_start: ui_state
             .scrolling
             .then_some(ui_state.playhead_tick - SCROLL_LEAD * len as f64),
     };
-    let row_rect = |row: usize| {
-        Rect::from_min_size(
-            pos2(grid_rect.left(), grid_rect.top() + row as f32 * row_height),
-            vec2(grid_rect.width(), row_height),
-        )
+    let notes: Vec<(f64, NoteResult)> = axis
+        .loops(ui_state.current_loop)
+        .flat_map(|loop_idx| {
+            ui_state
+                .judge(loop_idx)
+                .notes
+                .into_iter()
+                .map(move |note| (axis.tick_of(loop_idx, note.beat), note))
+        })
+        .collect();
+    let hits = hits_to_draw(ui_state, &axis);
+
+    let sheet = Sheet {
+        ui_state,
+        palette: &palette,
+        axis: &axis,
+        visible: &visible,
+        notes: &notes,
+        hits: &hits,
+    };
+    let mut shapes = vec![];
+    let drawn = match ui_state.notation {
+        Notation::Grid => sheet.grid(ui, &painter, label_rect, content_rect, &mut shapes, events),
+        Notation::Staff => sheet.staff(ui, &painter, label_rect, content_rect, &mut shapes, events),
     };
 
-    // clicking a cell toggles that note
+    // playhead, over a band marking the 8th note being played
+    let x = axis.x(ui_state.playhead_tick);
+    let now = axis.x(ui_state.playhead_tick.round());
+    shapes.push(Shape::rect_filled(
+        Rect::from_x_y_ranges(
+            (now - axis.tick_width / 2.)..=(now + axis.tick_width / 2.),
+            drawn.y_range(),
+        ),
+        0.,
+        palette.playhead.gamma_multiply(0.12),
+    ));
+    shapes.push(Shape::line_segment(
+        [pos2(x, drawn.top()), pos2(x, drawn.bottom())],
+        (3., palette.playhead),
+    ));
+    let clip = Rect::from_x_y_ranges(drawn.x_range(), count_rect.bottom() - 4.0..=drawn.bottom())
+        .expand(2.);
+    painter.with_clip_rect(clip).extend(shapes);
+
+    draw_counts(
+        &painter.with_clip_rect(Rect::from_x_y_ranges(
+            content_rect.x_range(),
+            count_rect.y_range(),
+        )),
+        ui,
+        count_rect,
+        &axis,
+        ui_state.playhead_tick,
+    );
+}
+
+/// Everything the grid and staff views draw from.
+struct Sheet<'a> {
+    ui_state: &'a UIState,
+    palette: &'a Palette,
+    axis: &'a TimeAxis,
+    visible: &'a [Instrument],
+    /// Judged notes on screen, at the tick to draw them at.
+    notes: &'a [(f64, NoteResult)],
+    hits: &'a [HitToDraw],
+}
+
+impl Sheet<'_> {
+    /// Shade every other quarter note, so beats are easy to count.
+    fn shade_quarters(&self, area: Rect, shapes: &mut Vec<Shape>) {
+        let per_quarter = TICKS_PER_QUARTER_NOTE as usize;
+        for beat in self.axis.beats() {
+            if (self.axis.in_loop(beat) / per_quarter) % 2 == 1 {
+                let x = self.axis.x(beat as f64);
+                shapes.push(Shape::rect_filled(
+                    Rect::from_x_y_ranges(
+                        (x - self.axis.tick_width / 2.)..=(x + self.axis.tick_width / 2.),
+                        area.y_range(),
+                    ),
+                    0.,
+                    self.palette.stripe,
+                ));
+            }
+        }
+    }
+
+    /// The step-sequencer view: a row per drum. Returns the area drawn.
+    fn grid(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        label_rect: Rect,
+        content_rect: Rect,
+        shapes: &mut Vec<Shape>,
+        events: &mut Vec<Events>,
+    ) -> Rect {
+        let (axis, palette, visible) = (self.axis, self.palette, self.visible);
+        let row_height = (content_rect.height() / visible.len() as f32).min(MAX_ROW_HEIGHT);
+        let grid_rect = Rect::from_min_size(
+            content_rect.min,
+            vec2(content_rect.width(), row_height * visible.len() as f32),
+        );
+        let row_rect = |row: usize| {
+            Rect::from_min_size(
+                pos2(grid_rect.left(), grid_rect.top() + row as f32 * row_height),
+                vec2(grid_rect.width(), row_height),
+            )
+        };
+
+        // clicking a cell toggles that note
+        on_click(
+            ui,
+            grid_rect,
+            |pos| {
+                let row = ((pos.y - grid_rect.top()) / row_height) as usize;
+                Some((*visible.get(row)?, axis.beat_at(pos.x)?))
+            },
+            events,
+        );
+
+        // canvas, with alternate rows and every other quarter note shaded
+        shapes.push(Shape::rect_filled(grid_rect, 0., palette.canvas));
+        for row in (1..visible.len()).step_by(2) {
+            shapes.push(Shape::rect_filled(row_rect(row), 0., palette.stripe));
+        }
+        self.shade_quarters(grid_rect, shapes);
+
+        // lines through each beat: strongest on bars (and the start of the loop when
+        // scrolling), then quarter notes, dashed 8ths
+        for beat in axis.beats() {
+            let x = axis.x(beat as f64);
+            let points = [pos2(x, grid_rect.top()), pos2(x, grid_rect.bottom())];
+            let col = axis.in_loop(beat);
+            match beat_line(col) {
+                BeatLine::Bar if col == 0 && axis.scroll_start.is_some() => shapes.push(
+                    Shape::line_segment(points, (4., palette.ink.gamma_multiply(0.5))),
+                ),
+                BeatLine::Bar => shapes.push(Shape::line_segment(points, (2.5, palette.line))),
+                BeatLine::Quarter => shapes.push(Shape::line_segment(points, (1., palette.line))),
+                BeatLine::Eighth => {
+                    shapes.extend(Shape::dashed_line(&points, (1., palette.line), 4., 6.))
+                }
+            }
+        }
+
+        // notes
+        let r = head_radius(axis.tick_width, row_height);
+        let windows = self
+            .ui_state
+            .show_timing_windows
+            .then_some(&self.ui_state.windows);
+        for (tick, note) in self.notes {
+            let Some(row) = visible.iter().position(|i| *i == note.instrument) else {
+                continue;
+            };
+            let c = pos2(axis.x(*tick), row_rect(row).center().y);
+            if let Some(windows) = windows {
+                draw_timing_windows(
+                    shapes,
+                    windows,
+                    c,
+                    axis,
+                    row_height,
+                    palette.accuracy(note.accuracy),
+                );
+            }
+            draw_note(shapes, palette, note.instrument, note.accuracy, c, r);
+        }
+
+        // hits, in a lane under each note so they don't cover it. A hit's x against the
+        // note's shows how early or late it was.
+        for hit in self.hits {
+            let Some(row) = visible.iter().position(|i| *i == hit.instrument) else {
+                continue;
+            };
+            let x = axis.x(hit.tick);
+            let center_y = row_rect(row).center().y;
+            let top = center_y + r + 3.;
+            let bottom = (top + r * 0.7).min(row_rect(row).bottom() - 2.);
+            shapes.push(Shape::line_segment(
+                [pos2(x, top), pos2(x, bottom)],
+                (hit.width(), hit.color(palette)),
+            ));
+            if hit.accuracy.is_none() && hit.age == 0 {
+                // an extra hit also gets a small mark on the note line, since it costs score
+                draw_head(
+                    shapes,
+                    HeadShape::Cross,
+                    pos2(x, center_y),
+                    r * 0.35,
+                    palette.extra,
+                );
+            }
+        }
+
+        draw_labels(painter, ui, palette, label_rect, row_height, visible);
+
+        // hands above, feet below
+        if let Some(first_foot) = visible.iter().position(|i| is_foot(*i)).filter(|r| *r > 0) {
+            let y = row_rect(first_foot).top();
+            painter.line_segment(
+                [pos2(label_rect.left(), y), pos2(label_rect.right(), y)],
+                (2., palette.line),
+            );
+            shapes.push(Shape::line_segment(
+                [pos2(grid_rect.left(), y), pos2(grid_rect.right(), y)],
+                (2., palette.line),
+            ));
+        }
+
+        grid_rect
+    }
+}
+
+/// How the groove is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Notation {
+    /// A row per drum, like a step sequencer.
+    #[default]
+    Grid,
+    /// Drum notation on a five-line staff, like a drum chart.
+    Staff,
+}
+
+impl Notation {
+    pub const ALL: [Notation; 2] = [Notation::Grid, Notation::Staff];
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Notation::Grid => "Grid",
+            Notation::Staff => "Staff",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Notation::Grid => Notation::Staff,
+            Notation::Staff => Notation::Grid,
+        }
+    }
+}
+
+/// The staff view's vertical extent, in half-spaces above the bottom line: room for
+/// stems and beams above the crash and below the hi-hat foot.
+const STAFF_TOP_STEP: i32 = 18;
+const STAFF_BOTTOM_STEP: i32 = -9;
+
+impl Sheet<'_> {
+    /// The drum-chart view. Notes sit on a five-line staff (see `notation::staff_step`),
+    /// hands with stems up and feet with stems down, beamed by beat. Spacing is
+    /// proportional to time, so the playhead moves at a steady speed. Returns the area
+    /// drawn.
+    fn staff(
+        &self,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        label_rect: Rect,
+        content_rect: Rect,
+        shapes: &mut Vec<Shape>,
+        events: &mut Vec<Events>,
+    ) -> Rect {
+        let (axis, palette) = (self.axis, self.palette);
+        // A staff space: as big as fits, since it's read from behind a drum kit.
+        let steps = (STAFF_TOP_STEP - STAFF_BOTTOM_STEP) as f32;
+        let space = (content_rect.height() * 2. / steps)
+            .min(axis.tick_width * 0.42)
+            .clamp(8., 30.);
+        let area = Rect::from_min_size(
+            content_rect.min,
+            vec2(content_rect.width(), space * steps / 2.),
+        );
+        let bottom_line = area.top() + STAFF_TOP_STEP as f32 * space / 2.;
+        let y = |step: i32| bottom_line - step as f32 * space / 2.;
+
+        // clicking toggles the nearest drum's note (closed rather than open hi-hat)
+        on_click(
+            ui,
+            area,
+            |pos| {
+                let step = ((bottom_line - pos.y) / (space / 2.)).round() as i32;
+                let ins =
+                    self.visible.iter().copied().min_by_key(|i| {
+                        ((staff_step(*i) - step).abs(), *i == Instrument::OpenHihat)
+                    })?;
+                Some((ins, axis.beat_at(pos.x)?))
+            },
+            events,
+        );
+
+        shapes.push(Shape::rect_filled(area, 0., palette.canvas));
+        self.shade_quarters(area, shapes);
+
+        let staff_stroke = Stroke::new(1.2, palette.ink.gamma_multiply(0.55));
+        for step in (0..=8).step_by(2) {
+            shapes.push(Shape::line_segment(
+                [pos2(area.left(), y(step)), pos2(area.right(), y(step))],
+                staff_stroke,
+            ));
+        }
+        // bar lines sit between the last note of a bar and the next downbeat; the loop's
+        // start (and, on a page, its end) is heavier
+        let mut bar_xs: Vec<(f32, bool)> = axis
+            .beats()
+            .filter(|b| axis.in_loop(*b).is_multiple_of(TICKS_PER_BAR))
+            .map(|b| {
+                (
+                    axis.x(b as f64) - axis.tick_width / 2.,
+                    axis.in_loop(b) == 0,
+                )
+            })
+            .collect();
+        if axis.scroll_start.is_none() {
+            bar_xs.push((area.right() - 1.5, true));
+        }
+        for (x, is_loop_start) in bar_xs {
+            let width = if is_loop_start { 3.5 } else { 1.5 };
+            shapes.push(Shape::line_segment(
+                [pos2(x, y(8)), pos2(x, y(0))],
+                (width, palette.ink.gamma_multiply(0.8)),
+            ));
+        }
+
+        // this loop's hits: dots behind the note heads, so an on-time hit hides behind its
+        // note and an early or late one peeks out to its left or right (earlier loops'
+        // hits would crowd the staff; the grid shows them)
+        for hit in self.hits {
+            if hit.age > 0 || !self.visible.contains(&hit.instrument) {
+                continue;
+            }
+            let c = pos2(axis.x(hit.tick), y(staff_step(hit.instrument)));
+            shapes.push(Shape::circle_filled(c, space * 0.22, hit.color(palette)));
+            if hit.accuracy.is_none() && hit.age == 0 {
+                draw_head(shapes, HeadShape::Cross, c, space * 0.35, palette.extra);
+            }
+        }
+
+        let r = space * 0.55;
+        let stem_len = space * 3.3;
+        let stem_stroke = Stroke::new((space * 0.1).max(1.2), palette.ink);
+        let rest_color = palette.ink.gamma_multiply(0.45);
+        let beats: std::collections::BTreeSet<i64> = axis
+            .beats()
+            .map(|b| {
+                beat_of(if axis.scroll_start.is_some() {
+                    b as f64
+                } else {
+                    axis.in_loop(b) as f64
+                })
+            })
+            .collect();
+
+        for voice in [Voice::Hands, Voice::Feet] {
+            let up = voice == Voice::Hands;
+            // a voice the groove doesn't use (e.g. no feet in a hands exercise) gets no rests
+            let in_groove = ALL_INSTRUMENTS.iter().any(|i| {
+                notation::voice(*i) == voice
+                    && !self
+                        .ui_state
+                        .desired_hits
+                        .get_instrument_beats(i)
+                        .is_empty()
+            });
+            for beat in &beats {
+                let beat_start = *beat as f64 * TICKS_PER_QUARTER_NOTE;
+                let notes: Vec<&(f64, NoteResult)> = self
+                    .notes
+                    .iter()
+                    .filter(|(t, n)| notation::voice(n.instrument) == voice && beat_of(*t) == *beat)
+                    .collect();
+                let mut onsets: Vec<f64> = notes.iter().map(|(t, _)| *t).collect();
+                onsets.sort_by(f64::total_cmp);
+                onsets.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+                let relative: Vec<f64> = onsets.iter().map(|t| t - beat_start).collect();
+                let figure = beat_figure(&relative);
+
+                // rests
+                let rest_y = if up { y(7) } else { y(2) };
+                let rest_x = axis.x(beat_start);
+                let played = axis.scroll_start.is_none() || beat_start >= 0.;
+                match figure {
+                    BeatFigure::Rest if in_groove && played => {
+                        quarter_rest(shapes, pos2(rest_x, rest_y), space, rest_color)
+                    }
+                    BeatFigure::RestThenEighth if played => {
+                        eighth_rest(shapes, pos2(rest_x, rest_y), space, rest_color)
+                    }
+                    _ => {}
+                }
+                if onsets.is_empty() {
+                    continue;
+                }
+
+                // stems: from the chord's far note to a common end (the beam)
+                let chord_steps = |t: f64| {
+                    let steps = notes
+                        .iter()
+                        .filter(|(nt, _)| (*nt - t).abs() < 1e-6)
+                        .map(|(_, n)| staff_step(n.instrument));
+                    (steps.clone().min().unwrap_or(0), steps.max().unwrap_or(0))
+                };
+                let stem_end = |t: f64| {
+                    let (lo, hi) = chord_steps(t);
+                    if up {
+                        y(hi) - stem_len
+                    } else {
+                        y(lo) + stem_len
+                    }
+                };
+                let end_y = onsets.iter().map(|t| stem_end(*t));
+                let end_y = if up {
+                    end_y.fold(f32::INFINITY, f32::min)
+                } else {
+                    end_y.fold(f32::NEG_INFINITY, f32::max)
+                };
+                let stem_x = |t: f64| axis.x(t) + if up { r * 0.95 } else { -r * 0.95 };
+                for t in &onsets {
+                    let (lo, hi) = chord_steps(*t);
+                    let from = if up { y(lo) } else { y(hi) };
+                    shapes.push(Shape::line_segment(
+                        [pos2(stem_x(*t), from), pos2(stem_x(*t), end_y)],
+                        stem_stroke,
+                    ));
+                }
+                match figure {
+                    BeatFigure::Beamed => {
+                        let (first, last) = (onsets[0], onsets[onsets.len() - 1]);
+                        let thick = space * 0.45;
+                        let (top, bottom) = if up {
+                            (end_y, end_y + thick)
+                        } else {
+                            (end_y - thick, end_y)
+                        };
+                        shapes.push(Shape::rect_filled(
+                            Rect::from_x_y_ranges(
+                                stem_x(first) - stem_stroke.width / 2.
+                                    ..=stem_x(last) + stem_stroke.width / 2.,
+                                top..=bottom,
+                            ),
+                            0.,
+                            palette.ink,
+                        ));
+                    }
+                    BeatFigure::RestThenEighth => flag(
+                        shapes,
+                        pos2(stem_x(onsets[0]), end_y),
+                        up,
+                        space,
+                        palette.ink,
+                    ),
+                    _ => {}
+                }
+
+                // heads, with ledger lines above / below the staff
+                for (t, note) in &notes {
+                    let step = staff_step(note.instrument);
+                    let c = pos2(axis.x(*t), y(step));
+                    let ledgers = (10..=step)
+                        .step_by(2)
+                        .chain((step..=-2).filter(|s| s % 2 == 0));
+                    for ledger in ledgers {
+                        shapes.push(Shape::line_segment(
+                            [
+                                pos2(c.x - r * 1.5, y(ledger)),
+                                pos2(c.x + r * 1.5, y(ledger)),
+                            ],
+                            staff_stroke,
+                        ));
+                    }
+                    draw_staff_note(shapes, palette, note.instrument, note.accuracy, c, r);
+                }
+            }
+        }
+
+        // percussion clef, and a key to which drum is on which line
+        for dx in [10., 17.] {
+            painter.line_segment(
+                [
+                    pos2(label_rect.right() - dx, y(6)),
+                    pos2(label_rect.right() - dx, y(2)),
+                ],
+                (4., palette.ink),
+            );
+        }
+        let mut keyed: Vec<(i32, Vec<&str>)> = vec![];
+        for ins in self.visible {
+            let step = staff_step(*ins);
+            match keyed.iter_mut().find(|(s, _)| *s == step) {
+                Some((_, names)) => names.push(short_name(*ins)),
+                None => keyed.push((step, vec![short_name(*ins)])),
+            }
+        }
+        for (step, names) in keyed {
+            painter.text(
+                pos2(label_rect.right() - 26., y(step)),
+                egui::Align2::RIGHT_CENTER,
+                names.join(" / "),
+                egui::FontId::proportional(11.),
+                ui.visuals().weak_text_color(),
+            );
+        }
+
+        area
+    }
+}
+
+/// A note head on the staff: like the grid's, but drum heads are ovals.
+fn draw_staff_note(
+    shapes: &mut Vec<Shape>,
+    palette: &Palette,
+    ins: Instrument,
+    accuracy: Accuracy,
+    c: Pos2,
+    r: f32,
+) {
+    let color = match accuracy {
+        Accuracy::Miss => palette.ink.gamma_multiply(0.3),
+        acc => palette.accuracy(acc),
+    };
+    match head_shape(ins) {
+        HeadShape::Solid => shapes.push(Shape::ellipse_filled(c, vec2(r, r * 0.78), color)),
+        shape => draw_head(shapes, shape, c, r * 0.85, color),
+    }
+    if accuracy == Accuracy::Miss {
+        shapes.push(Shape::circle_stroke(c, r * 1.4, Stroke::new(2., RED)));
+    }
+}
+
+/// A point `(x, y)` spaces from `c`.
+fn at(c: Pos2, space: f32, x: f32, y: f32) -> Pos2 {
+    c + vec2(x * space, y * space)
+}
+
+fn quarter_rest(shapes: &mut Vec<Shape>, c: Pos2, space: f32, color: Color32) {
+    let points = [
+        (-0.2, -1.4),
+        (0.3, -0.8),
+        (-0.2, -0.2),
+        (0.3, 0.4),
+        (-0.15, 0.35),
+        (0.1, 1.1),
+    ];
+    shapes.push(Shape::line(
+        points.iter().map(|(x, y)| at(c, space, *x, *y)).collect(),
+        Stroke::new(space * 0.2, color),
+    ));
+}
+
+fn eighth_rest(shapes: &mut Vec<Shape>, c: Pos2, space: f32, color: Color32) {
+    shapes.push(Shape::circle_filled(
+        at(c, space, -0.3, -0.45),
+        space * 0.2,
+        color,
+    ));
+    shapes.push(Shape::line(
+        vec![
+            at(c, space, -0.3, -0.35),
+            at(c, space, 0.35, -0.6),
+            at(c, space, -0.05, 0.8),
+        ],
+        Stroke::new(space * 0.13, color),
+    ));
+}
+
+/// An 8th note's flag, from the end of its stem.
+fn flag(shapes: &mut Vec<Shape>, stem_end: Pos2, up: bool, space: f32, color: Color32) {
+    let dir = if up { 1. } else { -1. };
+    let points = [(0., 0.), (0.15, 0.6), (0.7, 1.05), (0.55, 1.9)];
+    shapes.push(Shape::line(
+        points
+            .iter()
+            .map(|(x, y)| at(stem_end, space, *x, dir * y))
+            .collect(),
+        Stroke::new(space * 0.16, color),
+    ));
+}
+
+/// Toggles the note at a clicked position (`at` maps a click to an instrument and beat).
+fn on_click(
+    ui: &egui::Ui,
+    area: Rect,
+    at: impl Fn(Pos2) -> Option<(Instrument, usize)>,
+    events: &mut Vec<Events>,
+) {
     ui.input(|i| {
         for event in &i.raw.events {
             let egui::Event::PointerButton {
@@ -280,142 +853,19 @@ fn draw_beat_grid(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events
             else {
                 continue;
             };
-            if !grid_rect.contains(*pos) {
+            if !area.contains(*pos) {
                 continue;
             }
-            let row = ((pos.y - grid_rect.top()) / row_height) as usize;
-            let (Some(ins), Some(beat)) = (visible.get(row), axis.beat_at(pos.x)) else {
+            let Some((ins, beat)) = at(*pos) else {
                 continue;
             };
-            info!("click at {:?} (row={}, beat={})", pos, row, beat);
+            info!("click at {:?} ({:?}, beat={})", pos, ins, beat);
             events.push(Events::ToggleBeat {
-                ins: *ins,
+                ins,
                 beat: beat as f64,
             });
         }
     });
-
-    let mut shapes = vec![];
-
-    // canvas, with alternate rows and every other quarter note shaded
-    shapes.push(Shape::rect_filled(grid_rect, 0., palette.canvas));
-    for row in (1..visible.len()).step_by(2) {
-        shapes.push(Shape::rect_filled(row_rect(row), 0., palette.stripe));
-    }
-    let per_quarter = TICKS_PER_QUARTER_NOTE as usize;
-    for beat in axis.beats() {
-        if (axis.in_loop(beat) / per_quarter) % 2 == 1 {
-            let x = axis.x(beat as f64);
-            shapes.push(Shape::rect_filled(
-                Rect::from_x_y_ranges(
-                    (x - axis.tick_width / 2.)..=(x + axis.tick_width / 2.),
-                    grid_rect.y_range(),
-                ),
-                0.,
-                palette.stripe,
-            ));
-        }
-    }
-
-    // lines through each beat: strongest on bars (and the start of the loop when
-    // scrolling), then quarter notes, dashed 8ths
-    for beat in axis.beats() {
-        let x = axis.x(beat as f64);
-        let points = [pos2(x, grid_rect.top()), pos2(x, grid_rect.bottom())];
-        let col = axis.in_loop(beat);
-        match beat_line(col) {
-            BeatLine::Bar if col == 0 && ui_state.scrolling => shapes.push(Shape::line_segment(
-                points,
-                (4., palette.ink.gamma_multiply(0.5)),
-            )),
-            BeatLine::Bar => shapes.push(Shape::line_segment(points, (2.5, palette.line))),
-            BeatLine::Quarter => shapes.push(Shape::line_segment(points, (1., palette.line))),
-            BeatLine::Eighth => {
-                shapes.extend(Shape::dashed_line(&points, (1., palette.line), 4., 6.))
-            }
-        }
-    }
-
-    // notes
-    let r = head_radius(axis.tick_width, row_height);
-    let windows = ui_state.show_timing_windows.then_some(&ui_state.windows);
-    let notes = axis.loops(ui_state.current_loop).flat_map(|loop_idx| {
-        ui_state
-            .judge(loop_idx)
-            .notes
-            .into_iter()
-            .map(move |note| (axis.tick_of(loop_idx, note.beat), note))
-    });
-    for (tick, note) in notes {
-        let Some(row) = visible.iter().position(|i| *i == note.instrument) else {
-            continue;
-        };
-        let c = pos2(axis.x(tick), row_rect(row).center().y);
-        if let Some(windows) = windows {
-            draw_timing_windows(
-                &mut shapes,
-                windows,
-                c,
-                &axis,
-                row_height,
-                palette.accuracy(note.accuracy),
-            );
-        }
-        draw_note(&mut shapes, &palette, note.instrument, note.accuracy, c, r);
-    }
-
-    draw_user_hits(
-        ui_state,
-        &axis,
-        &palette,
-        &visible,
-        &row_rect,
-        r,
-        &mut shapes,
-    );
-
-    // playhead, over a band marking the 8th note being played
-    let x = axis.x(ui_state.playhead_tick);
-    let now = axis.x(ui_state.playhead_tick.round());
-    shapes.push(Shape::rect_filled(
-        Rect::from_x_y_ranges(
-            (now - axis.tick_width / 2.)..=(now + axis.tick_width / 2.),
-            grid_rect.y_range(),
-        ),
-        0.,
-        palette.playhead.gamma_multiply(0.12),
-    ));
-    shapes.push(Shape::line_segment(
-        [
-            pos2(x, count_rect.bottom() - 4.),
-            pos2(x, grid_rect.bottom()),
-        ],
-        (3., palette.playhead),
-    ));
-
-    painter.with_clip_rect(grid_rect.expand(2.)).extend(shapes);
-
-    draw_counts(
-        &painter.with_clip_rect(Rect::from_x_y_ranges(
-            grid_rect.x_range(),
-            count_rect.y_range(),
-        )),
-        ui,
-        count_rect,
-        &axis,
-        ui_state.playhead_tick,
-    );
-
-    draw_labels(&painter, ui, &palette, label_rect, row_height, &visible);
-
-    // hands above, feet below
-    if let Some(first_foot) = visible.iter().position(|i| is_foot(*i)).filter(|r| *r > 0) {
-        let y = row_rect(first_foot).top();
-        painter.line_segment(
-            [pos2(label_rect.left(), y), pos2(grid_rect.right(), y)],
-            (2., palette.line),
-        );
-    }
 }
 
 /// Instrument names: each with its note head (the legend for the shapes) and the key that
@@ -588,25 +1038,38 @@ fn draw_counts(
     }
 }
 
-/// The strip under a note head where hits are marked, so they don't cover the note. A
-/// hit's x against the note's shows how early or late it was.
-fn hit_lane(row: Rect, r: f32) -> Rect {
-    let top = row.center().y + r + 3.;
-    Rect::from_x_y_ranges(row.x_range(), top..=(top + r * 0.7).min(row.bottom() - 2.))
-}
-
 /// How many past loops of hits to show (older ones fade out).
 const HIT_HISTORY_LOOPS: i64 = 4;
 
-fn draw_user_hits(
-    ui_state: &UIState,
-    axis: &TimeAxis,
-    palette: &Palette,
-    visible: &[Instrument],
-    row_rect: &dyn Fn(usize) -> Rect,
-    r: f32,
-    shapes: &mut Vec<Shape>,
-) {
+/// A hit to draw, with how many loops ago it was played.
+struct HitToDraw {
+    tick: f64,
+    instrument: Instrument,
+    accuracy: Option<Accuracy>,
+    age: i64,
+}
+
+impl HitToDraw {
+    /// The current loop's hits are bold; earlier loops' are thin and fade out.
+    fn color(&self, palette: &Palette) -> Color32 {
+        let alpha = 1. - self.age as f32 / HIT_HISTORY_LOOPS as f32;
+        match self.accuracy {
+            Some(acc) => palette.accuracy(acc),
+            None => palette.extra,
+        }
+        .gamma_multiply(alpha)
+    }
+
+    fn width(&self) -> f32 {
+        if self.age == 0 {
+            2.5
+        } else {
+            1.5
+        }
+    }
+}
+
+fn hits_to_draw(ui_state: &UIState, axis: &TimeAxis) -> Vec<HitToDraw> {
     // On a page, earlier loops' hits are overlaid (fading). Include the next loop too:
     // early hits for its downbeat arrive during this loop. Scrolling shows each loop's
     // hits where they happened.
@@ -614,42 +1077,24 @@ fn draw_user_hits(
         None => (ui_state.current_loop - HIT_HISTORY_LOOPS + 1)..=(ui_state.current_loop + 1),
         Some(_) => axis.loops(ui_state.current_loop),
     };
+    let mut out = vec![];
     for loop_idx in loops {
         let age = match axis.scroll_start {
             None => (ui_state.current_loop - loop_idx).max(0),
             Some(_) => 0,
         };
-        let alpha = 1. - age as f32 / HIT_HISTORY_LOOPS as f32;
         for hit in ui_state.judge(loop_idx).hits {
-            let Some(row) = visible.iter().position(|i| *i == hit.instrument) else {
-                continue;
-            };
             // Early hits for the downbeat have a slightly negative beat; on a page, `grid_x`
             // wraps them into the downbeat's cell.
-            let x = axis.x(axis.tick_of(loop_idx, hit.beat));
-            let lane = hit_lane(row_rect(row), r);
-            let (color, width) = match hit.accuracy {
-                Some(acc) => (palette.accuracy(acc), 2.5),
-                None => (palette.extra, 2.5),
-            };
-            // the current loop's hits are bold; older loops are thin and fade out
-            let width = if age == 0 { width } else { 1.5 };
-            shapes.push(Shape::line_segment(
-                [pos2(x, lane.top()), pos2(x, lane.bottom())],
-                (width, color.gamma_multiply(alpha)),
-            ));
-            if hit.accuracy.is_none() && age == 0 {
-                // an extra hit also gets a small mark on the note line, since it costs score
-                draw_head(
-                    shapes,
-                    HeadShape::Cross,
-                    pos2(x, row_rect(row).center().y),
-                    r * 0.35,
-                    palette.extra,
-                );
-            }
+            out.push(HitToDraw {
+                tick: axis.tick_of(loop_idx, hit.beat),
+                instrument: hit.instrument,
+                accuracy: hit.accuracy,
+                age,
+            });
         }
     }
+    out
 }
 
 #[cfg(test)]
