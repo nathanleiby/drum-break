@@ -105,7 +105,8 @@ Auto-detection of four kits by name is good, and keyboard shortcuts exist. But o
 first MIDI port is used, unknown kits silently get the TD-27 map, and there's no
 remapping UI (#24). Loop selection needs the mouse. The macOS binary is unsigned (the
 README needs a security-settings screenshot). The web build exists, but MIDI there is
-unverified. Nothing is remembered between runs.
+unverified. Only settings are remembered between runs (last loop, BPM, metronome,
+volumes, hit offset); no practice history yet.
 
 ### Engineering health (enablers)
 - ✅ Small, readable codebase with a sensible event architecture and CI (clippy, build,
@@ -113,9 +114,8 @@ unverified. Nothing is remembered between runs.
 - ⚠️ `game::process_user_events` takes 10 `&mut` parameters, and `UIState` is a big
   setter bag that clones all `user_hits` every frame (O(session length) per frame, plus
   accuracy recomputed for every note).
-- ⚠️ egui is a vendored fork pinned to `miniquad =0.4.5`. There's a recurring egui panic,
-  "Time shouldn't move backwards" (#26). The WASM build needs a sed-patched shim. This is
-  the riskiest piece of the toolchain.
+- ✅ ~~egui is a vendored fork pinned to `miniquad =0.4.5`, with a recurring egui panic
+  (#26) and a sed-patched WASM shim.~~ Replaced by eframe in Pitch 05 phase 1 (2026-12).
 - ⚠️ Floats for musical positions (#18). The `0.151` "hack" margin exists to dodge float
   equality.
 
@@ -183,7 +183,8 @@ we build next.
   pattern (e.g. "16th kicks after the snare"), then procedurally generate ostinato
   variations that target it (DESIGN.md's "generative drills"). High upside, and it needs
   P3 and P4 first.
-- **Platform: macroquad vs. web-first.** The vendored egui, the patched WASM shim, and
+- **Platform: native vs. web-first.** (Pitch 05 moved native to eframe, which removed
+  the forks and shim and keeps the web option open.) The vendored egui, the patched WASM shim, and
   #26 are a tax. A web-first app (WebMIDI event timestamps plus WebAudio scheduling) would
   remove install friction and give precise input timestamps for free. A native shell
   (Tauri) is possible later. Before committing, prototype by porting only the grid and

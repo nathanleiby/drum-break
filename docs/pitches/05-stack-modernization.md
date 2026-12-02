@@ -1,10 +1,9 @@
 # Pitch 05: Stack Modernization
 
-> **Status (2026-12-01):** Phase 1 has shipped: eframe 0.38 / egui 0.38, the vendored forks and
-> cvars are gone, midir is on 0.11, and the web build is plain `wasm-bindgen`
-> (`build-wasm.sh`). The web build was already failing to link before this change. It now builds
-> and renders in headless Chrome, but MIDI and audio in the browser are still untested, and
-> `github_pages/` hasn't been regenerated. Phases 2 and 3 are shaped but not started.
+> **Status (2026-12-01):** Phase 1 has shipped (commits `ef96b67`, `04b6f1e`): eframe 0.38 /
+> egui 0.38, the vendored forks and cvars are gone, midir is on 0.11, and the web build is
+> plain `wasm-bindgen` (`build-wasm.sh`). Phases 2 and 3 are shaped but not started. See
+> [Phase 1 follow-ups](#phase-1-follow-ups) for what's still open.
 
 ## Pitch
 
@@ -76,6 +75,35 @@ both compile to WASM.
 
 **Done when:** `just pre_commit` passes, the app runs natively with keyboard and MIDI, and
 no file references macroquad.
+
+### Phase 1 follow-ups
+
+Open items:
+- [ ] **Regenerate `github_pages/`** with `./release-wasm.sh` and commit it. The site still
+  serves the old macroquad build.
+- [ ] **Test the web build with real hardware**: audio after the start click, and Web MIDI
+  in Chrome. It has only been seen rendering in headless Chrome.
+- [ ] **Check UI scale on a 1x display.** The old code forced `pixels_per_point = 2.0`;
+  eframe now uses the display's native scale, so text may look small on non-Retina
+  monitors. If so, set a zoom factor in `DrumBreak::new`.
+- [ ] **Check #26** ("Time shouldn't move backwards"). It came from the vendored
+  egui-miniquad, so it should be gone; close it after a few sessions without it.
+- [ ] Measure keyboard-hit timing. Keys are still stamped at mid-frame (egui key events
+  carry no timestamp), so keyboard play stays less precise than MIDI.
+
+Learnings:
+- The WASM build was already failing to link on main before Phase 1, so the deployed site
+  was stale for a while. CI doesn't build wasm32; consider adding
+  `cargo build --target wasm32-unknown-unknown` to CI.
+- midir 0.9's Web MIDI backend no longer compiles against current `web-sys`; 0.11 needed
+  no code changes natively.
+- The `wasm-bindgen` CLI must exactly match the `wasm-bindgen` crate in `Cargo.lock`
+  (currently 0.2.130): `cargo install wasm-bindgen-cli --version <x>`.
+- egui's `key_pressed` also fires on OS key repeat. The handler reads
+  `Event::Key { pressed: true, repeat: false }` instead, which also counts two presses in
+  one frame as two hits.
+- Commit `ef96b67` (docs) accidentally contains the deletion of the vendored crates, so it
+  doesn't build on its own. Skip it when bisecting.
 
 ### Phase 2: Kira → cpal sampler that owns the clock
 

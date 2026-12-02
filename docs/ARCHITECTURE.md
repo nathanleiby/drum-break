@@ -31,7 +31,7 @@ graph TD
   egui["egui_ui.rs<br/>UIState, panels, help"]
   sheet["sheet.rs<br/>central view: grid / staff,<br/>page / scrolling"]
   notation["notation.rs<br/>staff positions, voices,<br/>beaming and rests"]
-  audio["audio.rs<br/>Kira clock, scheduling,<br/>user_hits (heard time), calibration"]
+  audio["audio.rs<br/>Kira clock, scheduling,<br/>user_hits (hit time), calibration"]
   timebase["timebase.rs<br/>ms⇄ticks, ClockEstimator"]
   score["score.rs<br/>judge_loop, Strictness"]
   voices["voices.rs<br/>Instrument, Voices, Loop (JSON)"]
@@ -68,7 +68,7 @@ sequenceDiagram
   In-->>MQ: Vec<Events> (UserHit carries an Instant)
   MQ->>G: update_windows (Strictness ms → ticks @ BPM)
   MQ->>G: process_loop_completion
-  Note over G: when heard time passes (n+1)·L − miss:<br/>judge_loop(n) → metric file, Gold Mode
+  Note over G: when hit time passes (n+1)·L − miss:<br/>judge_loop(n) → metric file, Gold Mode
   MQ->>G: process_user_events(events)
   G->>A: track_user_hit(ins, at) / set_bpm / ...
   MQ->>A: schedule(voices)
