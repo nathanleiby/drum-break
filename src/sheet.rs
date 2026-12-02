@@ -52,7 +52,7 @@ pub fn draw_central_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Ve
 /// Width (in points) of the instrument-name column left of the beat grid.
 const LABEL_COLUMN_WIDTH: f32 = 120.;
 /// Height (in points) of the "1 & 2 & ..." row above the beat grid.
-const COUNT_ROW_HEIGHT: f32 = 22.;
+const COUNT_ROW_HEIGHT: f32 = 26.;
 /// Rows stop growing past this, so a three-drum groove isn't drawn with giant notes.
 const MAX_ROW_HEIGHT: f32 = 96.;
 
@@ -144,6 +144,8 @@ struct Palette {
     stripe: Color32,
     line: Color32,
     playhead: Color32,
+    /// Text on the playhead color.
+    on_playhead: Color32,
     /// Extra hits (matched to no note).
     extra: Color32,
 }
@@ -160,6 +162,11 @@ impl Palette {
                 Color32::from_rgb(255, 210, 0)
             } else {
                 Color32::from_rgb(0, 100, 240)
+            },
+            on_playhead: if visuals.dark_mode {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
             },
             extra: visuals.weak_text_color(),
         }
@@ -312,6 +319,7 @@ fn draw_sheet(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events>) {
             count_rect.y_range(),
         )),
         ui,
+        &palette,
         count_rect,
         &axis,
         ui_state.playhead_tick,
@@ -745,17 +753,24 @@ impl Sheet<'_> {
                 (4., palette.ink),
             );
         }
-        let mut keyed: Vec<(i32, Vec<&str>)> = vec![];
-        for ins in self.visible {
-            let step = staff_step(*ins);
-            match keyed.iter_mut().find(|(s, _)| *s == step) {
-                Some((_, names)) => names.push(short_name(*ins)),
-                None => keyed.push((step, vec![short_name(*ins)])),
+        // (drums on the same or neighbouring positions share a label, so they don't overlap)
+        let mut keyed: Vec<(f32, Vec<&str>)> = vec![];
+        let mut by_step: Vec<Instrument> = self.visible.to_vec();
+        by_step.sort_by_key(|i| -staff_step(*i));
+        for ins in by_step {
+            let label_y = y(staff_step(ins));
+            match keyed.last_mut() {
+                Some((last_y, names)) if label_y - *last_y < 13. => {
+                    if !names.contains(&short_name(ins)) {
+                        names.push(short_name(ins));
+                    }
+                }
+                _ => keyed.push((label_y, vec![short_name(ins)])),
             }
         }
-        for (step, names) in keyed {
+        for (label_y, names) in keyed {
             painter.text(
-                pos2(label_rect.right() - 26., y(step)),
+                pos2(label_rect.right() - 26., label_y),
                 egui::Align2::RIGHT_CENTER,
                 names.join(" / "),
                 egui::FontId::proportional(11.),
@@ -1006,6 +1021,7 @@ fn draw_timing_windows(
 fn draw_counts(
     painter: &egui::Painter,
     ui: &egui::Ui,
+    palette: &Palette,
     count_rect: Rect,
     axis: &TimeAxis,
     playhead_tick: f64,
@@ -1020,19 +1036,31 @@ fn draw_counts(
     for beat in axis.beats() {
         let col = axis.in_loop(beat);
         let is_quarter = beat_line(col) != BeatLine::Eighth;
-        let color = if beat == current {
-            ui.visuals().strong_text_color()
-        } else if is_quarter {
+        let pos = pos2(axis.x(beat as f64), count_rect.center().y);
+        let font = egui::FontId::proportional(if is_quarter { 17. } else { 13. });
+        if beat == current {
+            // "you are here": the count being played, in a pill the color of the playhead
+            let galley = painter.layout_no_wrap(count_label(col), font, Color32::PLACEHOLDER);
+            let pill =
+                Rect::from_center_size(pos, galley.size() + vec2(12., 2.)).intersect(count_rect);
+            painter.rect_filled(pill, 6., palette.playhead);
+            painter.galley(
+                pill.center() - galley.size() / 2.,
+                galley,
+                palette.on_playhead,
+            );
+            continue;
+        }
+        let color = if is_quarter {
             ui.visuals().text_color()
         } else {
             ui.visuals().weak_text_color()
         };
-        let size = if is_quarter { 15. } else { 12. };
         painter.text(
-            pos2(axis.x(beat as f64), count_rect.center().y),
+            pos,
             egui::Align2::CENTER_CENTER,
             count_label(col),
-            egui::FontId::proportional(size),
+            font,
             color,
         );
     }

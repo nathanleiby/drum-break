@@ -98,6 +98,38 @@ fn render(name: &str, state: UIState, theme: egui::Theme, size: (f32, f32)) {
 #[ignore = "needs a GPU; run with `just ui_snapshots`"]
 fn render_ui_snapshots() {
     const SIZE: (f32, f32) = (1280., 720.);
+    // edge cases: a short loop, a hands-only exercise, the timing-windows debug view, and
+    // a small window
+    render(
+        "short_loop_staff",
+        state_for("short_loop", 3.2, |s| {
+            s.set_notation(crate::sheet::Notation::Staff)
+        }),
+        egui::Theme::Light,
+        SIZE,
+    );
+    render(
+        "l1-3_staff",
+        state_for("l1-3", 6.1, |s| {
+            s.set_notation(crate::sheet::Notation::Staff)
+        }),
+        egui::Theme::Light,
+        SIZE,
+    );
+    render(
+        "cup_stacker_windows",
+        state_for("cup_stacker", 6.1, |s| s.set_show_timing_windows(true)),
+        egui::Theme::Light,
+        SIZE,
+    );
+    render(
+        "cup_stacker_small_staff",
+        state_for("cup_stacker", 6.1, |s| {
+            s.set_notation(crate::sheet::Notation::Staff)
+        }),
+        egui::Theme::Light,
+        (800., 500.),
+    );
     for (name, loop_file, beat) in [
         ("basket_case", "basket_case_verse", 9.3),
         ("samba", "samba", 5.6),
