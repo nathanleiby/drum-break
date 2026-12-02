@@ -15,6 +15,7 @@ Read these next:
 - `docs/ARCHITECTURE.md`: module map, frame loop, time domains, data model (mermaid diagrams)
 - `docs/PRODUCT_ASSESSMENT.md`: product pillars, current gaps, levers, experiments
 - `docs/pitches/`: pitches and specs for the next bodies of work
+- `docs/EXPERIMENTS.md`: UI/practice ideas we tried and turned off (and why)
 - `DESIGN.md`: the author's original design notes (drill types, "ace"/"great" definitions)
 - GitHub issues are the source of truth for TODOs (`gh issue list`). `TODO.md` is a scratchpad.
 

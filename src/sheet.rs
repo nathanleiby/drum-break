@@ -294,17 +294,19 @@ fn draw_sheet(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events>) {
         Notation::Staff => sheet.staff(ui, &painter, label_rect, content_rect, &mut shapes, events),
     };
 
-    // playhead, over a band marking the 8th note being played
+    // playhead, optionally over a band marking the 8th note being played
     let x = axis.x(ui_state.playhead_tick);
-    let now = axis.x(ui_state.playhead_tick.round());
-    shapes.push(Shape::rect_filled(
-        Rect::from_x_y_ranges(
-            (now - axis.tick_width / 2.)..=(now + axis.tick_width / 2.),
-            drawn.y_range(),
-        ),
-        0.,
-        palette.playhead.gamma_multiply(0.12),
-    ));
+    if ui_state.highlight_current_beat {
+        let now = axis.x(ui_state.playhead_tick.round());
+        shapes.push(Shape::rect_filled(
+            Rect::from_x_y_ranges(
+                (now - axis.tick_width / 2.)..=(now + axis.tick_width / 2.),
+                drawn.y_range(),
+            ),
+            0.,
+            palette.playhead.gamma_multiply(0.12),
+        ));
+    }
     shapes.push(Shape::line_segment(
         [pos2(x, drawn.top()), pos2(x, drawn.bottom())],
         (3., palette.playhead),
@@ -322,7 +324,9 @@ fn draw_sheet(ui_state: &UIState, ui: &mut egui::Ui, events: &mut Vec<Events>) {
         &palette,
         count_rect,
         &axis,
-        ui_state.playhead_tick,
+        ui_state
+            .highlight_current_count
+            .then_some(ui_state.playhead_tick),
     );
 }
 
@@ -1017,28 +1021,26 @@ fn draw_timing_windows(
     ));
 }
 
-/// "1 & 2 & ..." above each beat, with the one under the playhead highlighted.
+/// "1 & 2 & ..." above each beat, with the one under the playhead (if given) highlighted.
 fn draw_counts(
     painter: &egui::Painter,
     ui: &egui::Ui,
     palette: &Palette,
     count_rect: Rect,
     axis: &TimeAxis,
-    playhead_tick: f64,
+    playhead_tick: Option<f64>,
 ) {
     // the beat whose cell the playhead is in
-    let current = match axis.scroll_start {
-        None => {
-            axis.in_loop(grid_x(playhead_tick, axis.beats_per_loop as f64).floor() as i64) as i64
-        }
-        Some(_) => playhead_tick.round() as i64,
-    };
+    let current = playhead_tick.map(|tick| match axis.scroll_start {
+        None => axis.in_loop(grid_x(tick, axis.beats_per_loop as f64).floor() as i64) as i64,
+        Some(_) => tick.round() as i64,
+    });
     for beat in axis.beats() {
         let col = axis.in_loop(beat);
         let is_quarter = beat_line(col) != BeatLine::Eighth;
         let pos = pos2(axis.x(beat as f64), count_rect.center().y);
         let font = egui::FontId::proportional(if is_quarter { 17. } else { 13. });
-        if beat == current {
+        if current == Some(beat) {
             // "you are here": the count being played, in a pill the color of the playhead
             let galley = painter.layout_no_wrap(count_label(col), font, Color32::PLACEHOLDER);
             let pill =

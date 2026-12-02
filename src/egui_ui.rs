@@ -42,6 +42,8 @@ pub struct UIState {
 
     pub(crate) show_empty_tracks: bool,
     pub(crate) show_timing_windows: bool,
+    pub(crate) highlight_current_beat: bool,
+    pub(crate) highlight_current_count: bool,
     /// Scrolling view: the music moves past a fixed playhead.
     pub(crate) scrolling: bool,
     pub(crate) notation: crate::sheet::Notation,
@@ -90,6 +92,8 @@ impl Default for UIState {
 
             show_empty_tracks: false,
             show_timing_windows: false,
+            highlight_current_beat: false,
+            highlight_current_count: false,
             scrolling: false,
             notation: crate::sheet::Notation::default(),
 
@@ -527,6 +531,22 @@ fn draw_right_panel(ui: &mut egui::Ui, ui_state: &UIState, events: &mut Vec<Even
                 .changed()
             {
                 events.push(Events::ToggleEmptyTrackVisibility);
+            }
+            let mut beat_highlight = ui_state.highlight_current_beat;
+            if ui
+                .checkbox(&mut beat_highlight, "Shade the beat being played")
+                .on_hover_text("Experimental: a band behind the playhead that steps from cell to cell.")
+                .changed()
+            {
+                events.push(Events::ToggleBeatHighlight);
+            }
+            let mut count_highlight = ui_state.highlight_current_count;
+            if ui
+                .checkbox(&mut count_highlight, "Highlight the count being played")
+                .on_hover_text("Experimental: the \"1 & 2 &\" count under the playhead sits in a pill.")
+                .changed()
+            {
+                events.push(Events::ToggleCountHighlight);
             }
 
             ui.separator();

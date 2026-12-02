@@ -39,6 +39,10 @@ pub enum Events {
     ToggleEmptyTrackVisibility,
     /// Debug view: draw notes as their timing windows.
     ToggleTimingWindows,
+    /// Shade the 8th note under the playhead.
+    ToggleBeatHighlight,
+    /// Highlight the count ("1 & 2 &") under the playhead.
+    ToggleCountHighlight,
     ToggleSidePanelVisibility,
     /// Scrolling view (music moves past a fixed playhead) on / off.
     ToggleScrolling,

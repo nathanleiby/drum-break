@@ -98,8 +98,8 @@ fn render(name: &str, state: UIState, theme: egui::Theme, size: (f32, f32)) {
 #[ignore = "needs a GPU; run with `just ui_snapshots`"]
 fn render_ui_snapshots() {
     const SIZE: (f32, f32) = (1280., 720.);
-    // edge cases: a short loop, a hands-only exercise, the timing-windows debug view, and
-    // a small window
+    // edge cases: a short loop, a hands-only exercise, the timing-windows debug view, the
+    // experimental playhead highlights, and a small window
     render(
         "short_loop_staff",
         state_for("short_loop", 3.2, |s| {
@@ -125,6 +125,15 @@ fn render_ui_snapshots() {
     render(
         "cup_stacker_windows",
         state_for("cup_stacker", 6.1, |s| s.set_show_timing_windows(true)),
+        egui::Theme::Light,
+        SIZE,
+    );
+    render(
+        "samba_highlights",
+        state_for("samba", 6.1, |s| {
+            s.highlight_current_beat = true;
+            s.highlight_current_count = true;
+        }),
         egui::Theme::Light,
         SIZE,
     );
