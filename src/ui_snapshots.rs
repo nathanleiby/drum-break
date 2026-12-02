@@ -117,6 +117,12 @@ fn render_ui_snapshots() {
         SIZE,
     );
     render(
+        "help",
+        state_for("samba", 6.1, |s| s.set_is_help_visible(true)),
+        egui::Theme::Light,
+        SIZE,
+    );
+    render(
         "cup_stacker_windows",
         state_for("cup_stacker", 6.1, |s| s.set_show_timing_windows(true)),
         egui::Theme::Light,

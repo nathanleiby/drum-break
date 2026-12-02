@@ -273,7 +273,8 @@ fn help_window(ctx: &egui::Context, ui_state: &UIState) {
                 }
             });
         ui.separator();
-        ui.label("Grid colors: green = correct, orange = early, purple = late, red = miss.");
+        ui.label("Notes are black (white in dark mode) until played, then green = correct, orange = early, purple = late. A faded note with a red ring was missed.");
+        ui.label("Your hits are the ticks under each note (dots on the staff): left of the note = early, right = late. Gray = an extra hit, which costs score.");
         ui.label("Gold Mode: 3 perfect loops in a row raises the BPM.");
         ui.label("Click a grid cell to add or remove a note.");
     });

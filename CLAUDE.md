@@ -6,7 +6,7 @@ Guidance for AI agents (and humans) working in this repo.
 
 **Drum Break** is an alpha-stage drum practice tool written in Rust. You plug an
 electronic drum kit into your computer over MIDI. The app loops a short groove (shown as
-a step-sequencer grid, with optional audio), records your hits, and colors each target
+a step-sequencer grid or as drum notation, with optional audio), records your hits, and colors each target
 note by how well you hit it (Correct / Early / Late / Miss). "Gold Mode" raises the tempo
 after three perfect loops in a row. Native macOS builds ship via GitHub Releases. A WASM
 build is deployed to GitHub Pages, but its MIDI support is unproven.
@@ -25,6 +25,7 @@ just lint          # cargo clippy --all --all-features --tests -- -D warnings  (
 just test_all      # cargo test (alias: just t)
 just build         # cargo build
 just pre_commit    # lint + test + build (alias: just pc)
+just ui_snapshots  # render the views to target/ui-snapshots/*.png (headless, needs a GPU)
 cargo run          # run natively (needs a MIDI device for drums; keyboard 1-0 also works)
 ./dev.sh           # cargo run on every file change (needs `entr`)
 ./dev-wasm.sh      # WASM build served on :4001 (needs wasm-bindgen-cli matching Cargo.lock, basic-http-server)
@@ -72,7 +73,12 @@ hits and playback share one time base.
   covers ticks `[c − ½, c + ½)`, and grid lines run through the beats. A sound plays as
   the playhead crosses the middle of its note, and early/late hits land in the left/right
   half of the note. Advanced View → Timing → "Show timing windows" is a debug view that
-  draws each note as its windows (full width = miss, solid band = correct).
+  draws each note's windows behind it (faded = miss window, solid = correct).
+- **The central view is `sheet.rs`** (grid or staff, page or scrolling; see
+  ARCHITECTURE.md). Everything is placed through `TimeAxis::x`, never by hand, so both
+  notations and both modes agree. Staff rules (drum key, voices, beaming) are pure
+  functions in `notation.rs`. Check visual changes with `just ui_snapshots`, which writes
+  PNGs to `target/ui-snapshots/` (needs a GPU, so it's an ignored test).
 - **`hit_offset_ms`** (confy `AppConfig`, formerly `output_latency_ms`) is how late hits
   register vs. the sound played along with (audio + MIDI latency + habits). Calibrate with
   `=` (tap along with the metronome; median of the last 8 taps against the nearest
@@ -111,8 +117,8 @@ hits and playback share one time base.
 
 `1`-`0` hit an instrument (Crash, Ride, OpenHH, ClosedHH, Tom1-3, Snare, Kick, PedalHH) ·
 `Space` play/pause · `s` stop (rewind + clear hits) · `↑/↓` BPM ±1 (hold `←/→` to repeat) · `m` metronome · `r` reset hits ·
-`=` calibration tap · `[` / `]` hit offset ∓1ms (Shift: 10ms) · `a` dev tools · `z` FPS ·
-`/` help · `q` quit.
+`=` calibration tap · `[` / `]` hit offset ∓1ms (Shift: 10ms) · `n` grid / staff ·
+`f` scrolling on/off · `a` dev tools · `z` FPS · `/` help · `q` quit.
 
 ## Conventions
 

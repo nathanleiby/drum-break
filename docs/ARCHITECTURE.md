@@ -28,7 +28,9 @@ graph TD
   kb["keyboard_input_handler.rs"]
   midiH["midi_input_handler.rs<br/>DeviceMapping → instrument"]
   midi["midi.rs<br/>midir connection (own thread),<br/>arrival-timestamped note-ons"]
-  egui["egui_ui.rs<br/>UIState, panels, beat grid"]
+  egui["egui_ui.rs<br/>UIState, panels, help"]
+  sheet["sheet.rs<br/>central view: grid / staff,<br/>page / scrolling"]
+  notation["notation.rs<br/>staff positions, voices,<br/>beaming and rests"]
   audio["audio.rs<br/>Kira clock, scheduling,<br/>user_hits (heard time), calibration"]
   timebase["timebase.rs<br/>ms⇄ticks, ClockEstimator"]
   score["score.rs<br/>judge_loop, Strictness"]
@@ -41,7 +43,8 @@ graph TD
   midi --> midiH
   egui -->|Events| main
   game --> audio & score & config
-  egui --> score
+  egui --> score & sheet
+  sheet --> score & notation
   audio --> timebase
   score --> timebase & voices
 ```
@@ -196,8 +199,30 @@ flowchart TD
   Tight ±20/±50, or tempo-relative (0.151/0.3 ticks, the old behavior). Miss is capped
   at 0.5 ticks.
 - The grid, the Gold Mode panel, and loop completion all call `judge_loop`, so they agree.
-- The grid shows hits from the last 4 loops, fading with age and colored by their
-  matched note. Extras are dark gray.
+- Notes are drawn as drum-notation heads (x cymbals, circled x open hi-hat, solid drums)
+  in "ink" until judged, then colored by accuracy; a missed note fades and gets a red
+  ring. On the grid, hits are ticks in a lane under each note: bold for this loop, fading
+  for the last 3 (on a page). Extras are gray, with a small x on the note line. On the
+  staff, this loop's hits are dots behind the note heads.
+
+## The central view (`sheet.rs`)
+
+Two notations, each on a page or scrolling (both persisted in `AppConfig`):
+
+- **Grid** (`Sheet::grid`): a row per drum, in staff order (cymbals at the top, feet at the
+  bottom, split by a divider). Only drums the groove uses or the player hit get a row
+  unless "Show unused drums" is on.
+- **Staff** (`Sheet::staff`): drum notation. `notation.rs` holds the rules: the drum key
+  (`staff_step`), hands stemmed up and feet down (`voice`), and how each beat of a voice
+  is written (`beat_figure`: rest, quarter, 8th rest + flagged 8th, or beamed).
+
+Both draw through one `TimeAxis`, which maps ticks to x. On a **page** it folds time into
+one loop with `grid_x`, and the playhead sweeps and wraps. **Scrolling**, it's linear
+with the playhead fixed a quarter of the way in, so the next notes are always ahead of
+it, across the loop seam too. Spacing is proportional to time in both notations.
+
+`just ui_snapshots` renders the views headlessly (egui_kittest + wgpu, with a simulated
+drummer's hits) to `target/ui-snapshots/*.png`.
 
 ## Audio scheduling
 
